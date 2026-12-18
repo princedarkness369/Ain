@@ -1,0 +1,1275 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' https://unpkg.com; style-src 'self' 'unsafe-inline' https://unpkg.com https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://* http://* unpkg.com; connect-src 'self' https://* http://*; media-src 'self' blob:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<script>(function(){try{var t=localStorage.getItem('je_theme')||localStorage.getItem('theme')||'light';if(t!=='dark'&&t!=='light')t='light';document.documentElement.setAttribute('data-theme',t);}catch(_){document.documentElement.setAttribute('data-theme','light');}})();</script>
+<title>Jordan's Eye | عين الأردن</title>
+<link rel="icon" type="image/png" href="/assets/logo.png">
+<link rel="apple-touch-icon" href="/assets/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Inter:wght@400;500;600;700;800&display=swap">
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/base.css">
+<link rel="stylesheet" href="css/openai_green.css">
+<link rel="stylesheet" href="css/theme.css">
+<script src="vendor/globe/globe.gl.min.js"></script>
+<script src="js/globe_helper.js"></script>
+<script src="js/i18n.js"></script>
+<script src="js/api.js"></script>
+<script src="js/auth.js"></script>
+<script src="js/globe_widget.js"></script>
+<script src="js/tooltips.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/landing.js" defer></script>
+<script src="js/botanical_leaves.js" defer></script>
+<style>
+.landing-hero {
+  width: 100%;
+  min-width: 0;
+  padding: 52px 36px 36px;
+  max-width: 1320px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: 1.12fr 0.88fr;
+  gap: 36px;
+  align-items: center;
+  position: relative;
+  z-index: 2;
+}
+.hero-headline {
+  font-size: clamp(1.85rem, 3.1vw, 2.65rem);
+  font-weight: 800;
+  line-height: 1.24;
+  color: var(--text-primary);
+  margin: 0 0 16px 0;
+  letter-spacing: -0.02em;
+}
+.hero-subhead {
+  font-size: 1.03rem;
+  line-height: 1.68;
+  color: var(--text-secondary);
+  margin: 0 0 26px 0;
+}
+.hero-cta-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.landing-section {
+  width: 100%;
+  min-width: 0;
+  padding: 56px 36px;
+  max-width: 1320px;
+  margin: 0 auto;
+  position: relative;
+  z-index: 2;
+}
+.section-title-wrap {
+  text-align: center;
+  margin-bottom: 34px;
+}
+.section-title {
+  font-size: clamp(1.45rem, 2.4vw, 2rem);
+  font-weight: 800;
+  color: var(--text-primary);
+  margin: 0 0 10px 0;
+}
+.section-subtitle {
+  font-size: 0.98rem;
+  color: var(--text-secondary);
+  margin: 0;
+  max-width: 720px;
+  margin-inline: auto;
+}
+.features-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(265px, 1fr));
+  gap: 20px;
+}
+.feature-card {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+}
+.support-wrapper {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 40px;
+  background: var(--bg-surface-frosted);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid var(--border-structural);
+  border-radius: 20px;
+  padding: 36px;
+}
+.enterprise-footer {
+  background: var(--footer-bg);
+  border-top: 1px solid var(--border-structural);
+  padding: 52px 36px 28px;
+  position: relative;
+  z-index: 2;
+}
+.footer-grid-4 {
+  max-width: 1320px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: 1.4fr 1fr 1fr 1.2fr;
+  gap: 32px;
+}
+@media (max-width: 960px) {
+  .landing-hero { grid-template-columns: 1fr; }
+  .landing-nav-center { display: none !important; }
+  .support-wrapper { grid-template-columns: 1fr; padding: 22px; }
+  .footer-grid-4 { grid-template-columns: 1fr 1fr; }
+}
+</style>
+</head>
+<body data-title="modee_home">
+
+<!-- JORDANIAN AGRICULTURAL LANDS & TERRAIN BACKDROP (FULL-BLEED FIXED LAYER) -->
+<div class="jordan-terrain-bg botanical-ambient-bg">
+  <img src="assets/jordan_nature/jordan_eye_hero_bg.jpg" alt="Jordan's Eye Satellite & Agricultural Lands Backdrop">
+</div>
+
+<!-- STICKY TOP NAVIGATION BAR -->
+<header class="landing-topbar">
+  <div class="landing-topbar-inner">
+    <div class="landing-brand-wrap">
+      <a href="index.html" class="landing-brand-link">
+        <img src="/assets/logo.png" alt="عين الأردن - Jordan's Eye" class="je-brand-logo">
+        <strong class="landing-brand-title" data-i18n="app_name">عين الأردن</strong>
+      </a>
+    </div>
+
+    <nav class="landing-nav-center" aria-label="Primary Navigation">
+      <a href="#mobile-app-showcase" class="landing-nav-link" data-i18n="mobile_nav_btn">تطبيق الهاتف</a>
+      <a href="#features" class="landing-nav-link" data-i18n="nav_features">المميزات</a>
+      <a href="#basins" class="landing-nav-link" data-i18n="nav_basins">تنوع البيئات والتربة</a>
+      <a href="#reports-studio" class="landing-nav-link landing-nav-link-accent" data-i18n="nav_reports_studio">إعداد التقارير والوثائق</a>
+      <a href="metrics-guide.html" class="landing-nav-link" data-i18n="nav_metrics_guide">تعريف المقاييس والوحدات</a>
+      <a href="#support" class="landing-nav-link" data-i18n="nav_support">تواصل معنا والدعم</a>
+    </nav>
+
+    <div class="landing-actions-right">
+      <a id="nav-continue-dashboard" href="farmer.html" class="je-uiverse-pill-primary landing-cta-primary" style="display:none;" data-i18n="continue_dashboard">متابعة إلى لوحة التحكم</a>
+      <a id="nav-login-link" href="login.html" class="je-uiverse-pill-secondary landing-cta-secondary" data-i18n="nav_login">تسجيل الدخول</a>
+      <a id="nav-register-link" href="register.html" class="je-uiverse-pill-primary landing-cta-primary" data-i18n="nav_register">إنشاء حساب</a>
+      <button type="button" class="je-header-control-btn" onclick="window.I18N && I18N.toggle()" aria-label="تبديل اللغة / Switch Language" title="تبديل اللغة / Switch Language">
+        <span data-je-translate-icon aria-hidden="true" style="display:inline-flex;align-items:center;"><svg viewBox="0 0 24 24" aria-hidden="true" style="width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0;"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg></span>
+        <span data-i18n="lang_toggle_short">عربي / EN</span>
+      </button>
+      <button type="button" class="je-header-control-btn je-header-theme-btn" onclick="window.I18N && I18N.toggleTheme()" aria-label="تبديل المظهر / Toggle Theme" title="تبديل المظهر / Toggle Theme">
+        <span data-je-theme-icon aria-hidden="true" style="display:inline-flex;align-items:center;"><svg viewBox="0 0 24 24" aria-hidden="true" style="width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0;"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg></span>
+      </button>
+    </div>
+  </div>
+</header>
+
+<!-- SECTION A: HERO & INTERACTIVE 3D EARTH GLOBE + ORBITAL SCAN RING -->
+<section class="landing-hero">
+  <div>
+    <div class="je-hero-telemetry-pill">
+      <span class="status-dot status-dot-optimal"></span>
+      <span data-i18n="hero_badge">معايير UNEP و FAO · معايرة وطنية شاملة</span>
+    </div>
+
+    <h1 class="hero-headline" data-i18n="hero_headline">الرصد الفضائي الذكي للزراعة الدقيقة والتنبؤ بالجفاف في كافة أنحاء الأردن</h1>
+
+    <p class="hero-subhead" data-i18n="hero_subhead">
+      منظومة استخبارات زراعية وبيئية متطورة مدعومة بنماذج ذكاء اصطناعي مدربة ومعايرة عبر كافة محافظات المملكة الأردنية الهاشمية بمختلف أنظمتها البيئية وأنواع تربتها بدقة Sentinel-2 البالغة 10م × 10م، مع مستشار الذكاء الاصطناعي المحلي Qwen RAG.
+    </p>
+
+    <div class="hero-cta-group">
+      <a id="hero-continue-dashboard" href="farmer.html" class="je-uiverse-pill-primary" style="display:none;">
+        <span data-i18n="continue_dashboard">متابعة إلى لوحة التحكم</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true" style="width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2.5;"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+      </a>
+      <a id="hero-cta-register" href="register.html" class="je-uiverse-pill-primary">
+        <span data-i18n="hero_cta_start">ابدأ الآن وانضم للمنظومة</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true" style="width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2.5;"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+      </a>
+      <a href="#basins" class="je-uiverse-pill-secondary">
+        <svg viewBox="0 0 24 24" aria-hidden="true" style="width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+        <span data-i18n="hero_cta_explorer">استكشاف البيئات والتربة</span>
+      </a>
+      <a href="metrics-guide.html" class="je-uiverse-pill-secondary">
+        <span data-i18n="hero_cta_guide">استكشاف دليل المقاييس والوحدات</span>
+      </a>
+    </div>
+
+    <div class="je-hero-feature-pills">
+      <div class="je-hero-mini-pill">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+        <span data-i18n="hero_pill_1">دقة مكانية 10م × 10م</span>
+      </div>
+      <div class="je-hero-mini-pill">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+        <span data-i18n="hero_pill_2">تشخيص أمراض بالكاميرا</span>
+      </div>
+      <div class="je-hero-mini-pill">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a4 4 0 0 0-4 4v2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10a2 2 0 0 0-2-2h-2V6a4 4 0 0 0-4-4Z"/></svg>
+        <span data-i18n="hero_pill_3">ذكاء اصطناعي محلي 100%</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- FLOATING REALISTIC 3D EARTH GLOBE WITH ORBITAL SCAN RING SVG (FIXED SCALE) -->
+  <div style="display:flex;flex-direction:column;align-items:center;position:relative;">
+    <div style="display:flex;align-items:center;justify-content:space-between;width:100%;margin-bottom:8px;padding:0 8px;gap:8px;flex-wrap:wrap;">
+      <span style="font-size:0.82rem;font-weight:700;color:var(--brand-telemetry);" data-i18n="globe_title">الرصد الفضائي الوطني الشامل</span>
+      <span class="badge-botanical-emerald" data-i18n="sentinel_live">SENTINEL-2 LIVE</span>
+    </div>
+
+    <div class="je-globe-stage">
+      <!-- Section C Micro-Animation: Orbital Satellite Scan Ring -->
+      <svg class="je-orbital-scan-ring" viewBox="0 0 400 400" aria-hidden="true">
+        <defs>
+          <linearGradient id="jeOrbitGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#10A37F" stop-opacity="0.75"/>
+            <stop offset="50%" stop-color="#38BDF8" stop-opacity="0.35"/>
+            <stop offset="100%" stop-color="#156D36" stop-opacity="0.08"/>
+          </linearGradient>
+        </defs>
+        <circle class="je-orbital-pulse-wave" cx="200" cy="200" r="186" fill="none" stroke="rgba(16,163,127,0.22)" stroke-width="1.5"/>
+        <circle class="je-orbital-ring-rotate" cx="200" cy="200" r="176" fill="none" stroke="url(#jeOrbitGrad)" stroke-width="2" stroke-dasharray="62 18 14 18"/>
+        <g class="je-orbital-ring-rotate">
+          <circle cx="376" cy="200" r="4.5" fill="#34D399"/>
+          <circle cx="376" cy="200" r="9" fill="rgba(52,211,153,0.24)"/>
+        </g>
+        <circle class="je-orbital-ring-reverse" cx="200" cy="200" r="160" fill="none" stroke="rgba(56,189,248,0.22)" stroke-width="1.2" stroke-dasharray="8 14"/>
+      </svg>
+
+      <div id="globe-container"></div>
+    </div>
+
+    <div class="je-globe-coords-pill" dir="ltr">
+      <span class="status-dot status-dot-optimal"></span>
+      <span>31.95 N, 35.91 E · SENTINEL-2 LIVE</span>
+    </div>
+
+    <div style="font-size:0.78rem;color:var(--text-secondary);text-align:center;margin-top:8px;" data-i18n="globe_hint">
+      اسحب لتدوير الكرة · مقياس مداري ثابت · معايرة شاملة لجميع محافظات وبيئات الأردن
+    </div>
+  </div>
+</section>
+
+<!-- NATIONAL COVERAGE STRIP -->
+<section class="je-coverage-strip-section" aria-label="National Coverage Metrics">
+  <div class="je-coverage-strip">
+    <div class="je-coverage-stat-card">
+      <div class="je-coverage-stat-icon">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
+      </div>
+      <div>
+        <div class="je-coverage-stat-num" data-i18n="cov_stat_1_n">جميع المحافظات</div>
+        <div class="je-coverage-stat-lbl" data-i18n="cov_stat_1_l">معايرة وطنية متكاملة</div>
+        <div class="je-coverage-stat-desc" data-i18n="cov_stat_1_d">نماذج مدربة ومعايرة للعمل في كل مناطق المملكة</div>
+      </div>
+    </div>
+
+    <div class="je-coverage-stat-card">
+      <div class="je-coverage-stat-icon">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18"/></svg>
+      </div>
+      <div>
+        <div class="je-coverage-stat-num" data-i18n="cov_stat_2_n">4 أنظمة بيئية</div>
+        <div class="je-coverage-stat-lbl" data-i18n="cov_stat_2_l">تنوع مناخي وتربوي شامل</div>
+        <div class="je-coverage-stat-desc" data-i18n="cov_stat_2_d">البادية، السهول البعلية، المرتفعات، والأغوار</div>
+      </div>
+    </div>
+
+    <div class="je-coverage-stat-card">
+      <div class="je-coverage-stat-icon">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+      </div>
+      <div>
+        <div class="je-coverage-stat-num" data-i18n="cov_stat_3_n">10م × 10م</div>
+        <div class="je-coverage-stat-lbl" data-i18n="cov_stat_3_l">دقة رصد فضائي</div>
+        <div class="je-coverage-stat-desc" data-i18n="cov_stat_3_d">رصد الإجهاد المائي على مستوى كل مربع حقل</div>
+      </div>
+    </div>
+
+    <div class="je-coverage-stat-card">
+      <div class="je-coverage-stat-icon">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+      </div>
+      <div>
+        <div class="je-coverage-stat-num" data-i18n="cov_stat_4_n">+5 أيام / +شهرين</div>
+        <div class="je-coverage-stat-lbl" data-i18n="cov_stat_4_l">تنبؤ مستمر قصير وطويل المدى</div>
+        <div class="je-coverage-stat-desc" data-i18n="cov_stat_4_d">6 متغيرات فيزيائية وتوقعات VCI الشهرية</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- SECTION B: INTERACTIVE PRODUCT SHOWCASE GALLERY (REAL PLATFORM & MOBILE VIEWS) -->
+<section id="mobile-app-showcase" class="landing-section" style="padding-top:16px;padding-bottom:44px;">
+  <div class="je-showcase-shell">
+    <div class="je-showcase-header">
+      <div>
+        <span class="badge-botanical-emerald" style="margin-bottom:10px;">
+          <span class="status-dot status-dot-optimal"></span>
+          <span data-i18n="showcase_badge">معرض المنصة التفاعلي وتطبيق الميدان</span>
+        </span>
+        <h2 style="font-size:clamp(1.35rem,2.2vw,1.85rem);font-weight:800;margin:0 0 8px 0;color:var(--text-primary);" data-i18n="showcase_title">
+          قياسات الحقل الحية وخرائط البكسل 10م والتشخيص الذكي في تجربة موحدة
+        </h2>
+        <p style="font-size:0.94rem;color:var(--text-secondary);margin:0;max-width:680px;" data-i18n="showcase_subtitle">
+          تنقل بين الشاشات الفعلية للمنصة وتطبيق الهاتف، أو اضغط على أي شاشة للمعاينة المكبرة.
+        </p>
+      </div>
+
+      <!-- Segmented Pill Switcher -->
+      <div class="je-segmented-tabs" role="tablist" aria-label="Product Views">
+        <button type="button" class="je-showcase-tab-btn active" role="tab" aria-selected="true" data-showcase-tab="telemetry" data-i18n="showcase_tab_telemetry">مزرعتي والقياسات</button>
+        <button type="button" class="je-showcase-tab-btn" role="tab" aria-selected="false" data-showcase-tab="grid" data-i18n="showcase_tab_grid">الخريطة الشبكية 10م</button>
+        <button type="button" class="je-showcase-tab-btn" role="tab" aria-selected="false" data-showcase-tab="scanner" data-i18n="showcase_tab_scanner">التشخيص الذكي</button>
+        <button type="button" class="je-showcase-tab-btn" role="tab" aria-selected="false" data-showcase-tab="globe" data-i18n="showcase_tab_globe">البوابة المدارية</button>
+      </div>
+    </div>
+
+    <!-- Desktop Interactive Showcase View -->
+    <div class="je-showcase-grid je-showcase-desktop-view">
+      <div>
+        <!-- Panel 1: Mobile Farm Telemetry (مزرعتي) -->
+        <div class="je-showcase-panel active" data-showcase-panel="telemetry">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+            <h3 style="margin:0;font-size:1.1rem;color:var(--brand-telemetry);" data-i18n="showcase_matrix_title">مؤشرات الحقل والري</h3>
+            <span class="mono-badge emerald" data-i18n="showcase_drawer_hint">اضغط على أي مؤشر لعرض التفسير الميداني المبسط</span>
+          </div>
+
+          <div class="je-matrix-grid">
+            <button type="button" class="je-matrix-tile active" data-tip-key="showcase_m1_tip">
+              <span class="je-matrix-tile-icon">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/></svg>
+              </span>
+              <div>
+                <div style="font-size:0.76rem;color:var(--text-muted);font-weight:600;" data-i18n="showcase_m1_lbl">صحة الغطاء النباتي</div>
+                <strong style="font-size:1rem;color:var(--text-primary);" data-i18n="showcase_m1_val">قوية</strong>
+              </div>
+            </button>
+
+            <button type="button" class="je-matrix-tile" data-tip-key="showcase_m2_tip">
+              <span class="je-matrix-tile-icon">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>
+              </span>
+              <div>
+                <div style="font-size:0.76rem;color:var(--text-muted);font-weight:600;" data-i18n="showcase_m2_lbl">رطوبة التربة</div>
+                <strong style="font-size:1rem;color:var(--text-primary);" dir="ltr" data-i18n="showcase_m2_val">29.5%</strong>
+              </div>
+            </button>
+
+            <button type="button" class="je-matrix-tile" data-tip-key="showcase_m3_tip">
+              <span class="je-matrix-tile-icon">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z"/></svg>
+              </span>
+              <div>
+                <div style="font-size:0.76rem;color:var(--text-muted);font-weight:600;" data-i18n="showcase_m3_lbl">الري المطلوب اليوم</div>
+                <strong style="font-size:1rem;color:var(--text-primary);" dir="ltr" data-i18n="showcase_m3_val">0.0 L/m²</strong>
+              </div>
+            </button>
+
+            <button type="button" class="je-matrix-tile" data-tip-key="showcase_m4_tip">
+              <span class="je-matrix-tile-icon">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+              </span>
+              <div>
+                <div style="font-size:0.76rem;color:var(--text-muted);font-weight:600;" data-i18n="showcase_m4_lbl">نافذة الرش الآمن</div>
+                <strong style="font-size:1rem;color:var(--brand-telemetry);" data-i18n="showcase_m4_val">مناسبة</strong>
+              </div>
+            </button>
+          </div>
+
+          <div class="je-metric-explain-drawer" id="je-showcase-explain-drawer">
+            <span id="je-showcase-explain-text" data-i18n="showcase_m1_tip">نمو نباتي كثيف ولون أخضر نشط دون علامات إجهاد حراري أو عطش.</span>
+          </div>
+
+          <div class="je-grid-preview-legend">
+            <strong style="font-size:0.86rem;color:var(--text-primary);" data-i18n="showcase_weather_title">الطقس الزراعي الدقيق</strong>
+            <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;font-size:0.82rem;">
+              <div class="je-flow-step-card" style="padding:10px;">
+                <span style="color:var(--text-muted);" data-i18n="mw_temp">درجة الحرارة</span>
+                <strong dir="ltr">10.9 °C</strong>
+              </div>
+              <div class="je-flow-step-card" style="padding:10px;">
+                <span style="color:var(--text-muted);" data-i18n="mw_rain">الأمطار المتوقعة</span>
+                <strong dir="ltr">0.0 mm</strong>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Panel 2: 10m x 10m Field Grid Map (الخريطة الشبكية) -->
+        <div class="je-showcase-panel" data-showcase-panel="grid">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+            <h3 style="margin:0;font-size:1.1rem;color:var(--brand-telemetry);" data-i18n="showcase_grid_legend_title">تفسير خريطة الحقل (مربعات 10م × 10م)</h3>
+            <div class="je-segmented-tabs" style="padding:3px;">
+              <button type="button" class="je-showcase-tab-btn je-grid-subview-btn active" style="min-height:36px;padding:4px 12px;font-size:0.78rem;" data-grid-subview="grid" data-i18n="showcase_tab_grid">الخريطة الشبكية 10م</button>
+              <button type="button" class="je-showcase-tab-btn je-grid-subview-btn" style="min-height:36px;padding:4px 12px;font-size:0.78rem;" data-grid-subview="polygon" data-i18n="draw_corners">زوايا الحقل 1..7</button>
+            </div>
+          </div>
+
+          <!-- Section C Micro-Animation: 10m Grid Pulse Legend -->
+          <div class="je-grid-pulse-matrix" aria-label="Animated 10m x 10m Cell Pulse">
+            <span class="je-grid-pulse-cell emerald"></span><span class="je-grid-pulse-cell emerald"></span><span class="je-grid-pulse-cell emerald"></span><span class="je-grid-pulse-cell amber"></span>
+            <span class="je-grid-pulse-cell emerald"></span><span class="je-grid-pulse-cell emerald"></span><span class="je-grid-pulse-cell amber"></span><span class="je-grid-pulse-cell emerald"></span>
+            <span class="je-grid-pulse-cell emerald"></span><span class="je-grid-pulse-cell amber"></span><span class="je-grid-pulse-cell crimson"></span><span class="je-grid-pulse-cell emerald"></span>
+            <span class="je-grid-pulse-cell emerald"></span><span class="je-grid-pulse-cell emerald"></span><span class="je-grid-pulse-cell emerald"></span><span class="je-grid-pulse-cell crimson"></span>
+          </div>
+
+          <!-- Timeline Switcher -->
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="je-timeline-pill je-showcase-timeline-pill active" style="min-height:40px;" data-grid-horizon="today" data-i18n="horizon_today">اليوم</button>
+            <button type="button" class="je-timeline-pill je-showcase-timeline-pill" style="min-height:40px;" data-grid-horizon="5d" data-i18n="horizon_5d">5 أيام</button>
+            <button type="button" class="je-timeline-pill je-showcase-timeline-pill" style="min-height:40px;" data-grid-horizon="10d" data-i18n="horizon_10d">10 أيام كحد أقصى</button>
+          </div>
+
+          <div class="je-grid-preview-legend">
+            <div class="je-grid-legend-row">
+              <span style="display:inline-flex;align-items:center;gap:8px;"><span class="legend-swatch" style="width:12px;height:12px;border-radius:3px;background:#10A37F;display:inline-block;"></span><span data-i18n="showcase_grid_green">أخضر زمردي: نمو نباتي قوي ورطوبة كافية</span></span>
+              <span class="je-grid-legend-pct green" id="je-grid-pct-green" dir="ltr">80%</span>
+            </div>
+            <div class="je-grid-legend-row">
+              <span style="display:inline-flex;align-items:center;gap:8px;"><span class="legend-swatch" style="width:12px;height:12px;border-radius:3px;background:#F59E0B;display:inline-block;"></span><span data-i18n="showcase_grid_yellow">أصفر كهرماني: إجهاد مائي متوسط يحتاج متابعة الري</span></span>
+              <span class="je-grid-legend-pct amber" id="je-grid-pct-amber" dir="ltr">13%</span>
+            </div>
+            <div class="je-grid-legend-row">
+              <span style="display:inline-flex;align-items:center;gap:8px;"><span class="legend-swatch" style="width:12px;height:12px;border-radius:3px;background:#DC2626;display:inline-block;"></span><span data-i18n="showcase_grid_red">أحمر: إجهاد شديد أو تربة جافة تتطلب رياً فورياً</span></span>
+              <span class="je-grid-legend-pct red" id="je-grid-pct-red" dir="ltr">7%</span>
+            </div>
+          </div>
+
+          <div class="je-metric-explain-drawer">
+            <span id="je-grid-summary-text">معظم الحقل بحالة جيدة (80% أخضر)، مع وجود 20% مناطق تحتاج متابعة وتفقد توزيع المياه قبل اشتداد الحرارة.</span>
+          </div>
+        </div>
+
+        <!-- Panel 3: AI Leaf Disease Scanner (التشخيص الذكي) -->
+        <div class="je-showcase-panel" data-showcase-panel="scanner">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <h3 style="margin:0;font-size:1.1rem;color:var(--brand-telemetry);" data-i18n="leaf_scanner_title">مختبر تشخيص أوراق النبات</h3>
+            <span class="telemetry-pill warn" data-i18n="card3_preview_pill">ثقة 96.4%</span>
+          </div>
+
+          <div class="gradcam-preview-bar" style="height:52px;">
+            <span data-i18n="showcase_scanner_diag">طماطم · اللفحة المبكرة</span>
+            <span data-i18n="card3_gradcam_roi">منطقة التركيز Grad-CAM</span>
+          </div>
+
+          <div class="je-metric-explain-drawer">
+            <strong style="display:block;margin-bottom:4px;color:var(--brand-telemetry);" data-i18n="showcase_scanner_conf">نسبة الثقة: 96.4% · خريطة Grad-CAM نشطة</strong>
+            <span data-i18n="showcase_scanner_rx">التوصية الموثقة: إزالة الأوراق السفلية المصابة والرش الوقائي بمركب نحاسي في الصباح الباكر.</span>
+          </div>
+        </div>
+
+        <!-- Panel 4: 3D Earth & Dark Field Auth -->
+        <div class="je-showcase-panel" data-showcase-panel="globe">
+          <h3 style="margin:0;font-size:1.1rem;color:var(--brand-telemetry);" data-i18n="showcase_tab_globe">البوابة المدارية</h3>
+          <p style="margin:0;font-size:0.9rem;color:var(--text-secondary);line-height:1.65;" data-i18n="hero_subhead">
+            منظومة استخبارات زراعية وبيئية وطنية متطورة مدعومة بنموذج drought_forecaster_v2 لتغطية كافة المحافظات الأردنية الـ 12 و24 منطقة بيئية بدقة Sentinel-2 البالغة 10م × 10م.
+          </p>
+          <div class="je-metric-explain-drawer">
+            <span data-i18n="globe_hint">اسحب الكرة الأرضية للتفاعل · 31.95 N, 35.91 E · تغطية فضائية شاملة لـ 12 محافظة و 24 منطقة</span>
+          </div>
+        </div>
+
+        <!-- Mobile App APK Download CTA Strip -->
+        <div class="je-mobile-cta-row" style="margin-top:22px;">
+          <a id="btn-download-android-apk" href="/downloads/jordans-eye.apk" download="jordans-eye.apk" class="je-uiverse-pill-primary" onclick="handleApkDownload(event)">
+            <svg viewBox="0 0 24 24" aria-hidden="true" style="width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.85;stroke-linecap:round;stroke-linejoin:round;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span data-i18n="mobile_download_apk">تحميل تطبيق الأندرويد</span>
+          </a>
+          <button type="button" class="je-uiverse-pill-secondary" onclick="openApkInstallGuide()" data-i18n="mobile_install_guide_btn">دليل التثبيت</button>
+        </div>
+      </div>
+
+      <!-- Authentic Device Mockup Frame with Lightbox Zoom -->
+      <div class="je-showcase-device-stage">
+        <button type="button" class="je-device-frame-btn" id="je-showcase-zoom-trigger" data-media-key="telemetry" aria-label="Inspect full screen preview">
+          <div class="je-iphone16-frame">
+            <div class="je-iphone16-screen">
+              <div class="je-iphone16-island" aria-hidden="true"></div>
+              <img
+                id="je-showcase-device-img"
+                src="/assets/showcase/mobile_farm_telemetry.jpg"
+                alt="Jordan's Eye Mobile App Telemetry View"
+                class="je-iphone16-app-img"
+                loading="lazy"
+                style="object-position:top;"
+              >
+            </div>
+          </div>
+          <span class="je-device-zoom-chip">
+            <svg viewBox="0 0 24 24" aria-hidden="true" style="width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/><path d="M11 8v6M8 11h6"/></svg>
+            <span data-i18n="showcase_zoom_btn">معاينة مكبرة</span>
+          </span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Mobile Touch Snap-Carousel (360px - 430px) -->
+    <div class="je-showcase-mobile-carousel" aria-label="Mobile Screen Carousel">
+      <div class="je-showcase-carousel-slide" data-lightbox-key="telemetry">
+        <strong style="color:var(--brand-telemetry);" data-i18n="showcase_tab_telemetry">مزرعتي والقياسات</strong>
+        <img src="/assets/showcase/mobile_farm_telemetry.jpg" alt="My Farm Mobile Telemetry" loading="lazy">
+        <span style="font-size:0.8rem;color:var(--text-secondary);" data-i18n="showcase_m1_tip">نمو نباتي كثيف ولون أخضر نشط دون علامات إجهاد حراري أو عطش.</span>
+      </div>
+      <div class="je-showcase-carousel-slide" data-lightbox-key="grid">
+        <strong style="color:var(--brand-telemetry);" data-i18n="showcase_tab_grid">الخريطة الشبكية 10م</strong>
+        <img src="/assets/showcase/mobile_grid_map.jpg" alt="10m Field Grid Map" loading="lazy">
+        <span style="font-size:0.8rem;color:var(--text-secondary);" data-i18n="showcase_grid_green">أخضر زمردي: نمو نباتي قوي ورطوبة كافية</span>
+      </div>
+      <div class="je-showcase-carousel-slide" data-lightbox-key="polygon">
+        <strong style="color:var(--brand-telemetry);" data-i18n="draw_corners">تحديد زوايا المزرعة 1..7</strong>
+        <img src="/assets/showcase/field_grid_polygon.jpg" alt="Field Polygon Vertices 1..7" loading="lazy">
+        <span style="font-size:0.8rem;color:var(--text-secondary);" data-i18n="mobile_benefit_2_d">حدّد زوايا أرضك وتابع مربعات الجفاف 10م × 10م بنفس ألوان المنصة.</span>
+      </div>
+      <div class="je-showcase-carousel-slide" data-lightbox-key="scanner">
+        <strong style="color:var(--brand-telemetry);" data-i18n="showcase_tab_scanner">التشخيص الذكي</strong>
+        <img src="/assets/botanical/leaf_disease_sample.jpg" alt="AI Leaf Disease Scanner" loading="lazy">
+        <span style="font-size:0.8rem;color:var(--text-secondary);" data-i18n="showcase_scanner_diag">طماطم · اللفحة المبكرة</span>
+      </div>
+      <div class="je-showcase-carousel-slide" data-lightbox-key="globe">
+        <strong style="color:var(--brand-telemetry);" data-i18n="showcase_tab_globe">البوابة المدارية</strong>
+        <img src="/assets/showcase/mobile_globe_auth.jpg" alt="3D Orbital Globe Mobile Auth" loading="lazy">
+        <span style="font-size:0.8rem;color:var(--text-secondary);" data-i18n="hero_badge">معايير UNEP و FAO · تغطية 12 محافظة</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- SECTION C: CORE CAPABILITIES & FORECAST HORIZON FLOW LINE SVG -->
+<section class="landing-section" id="features">
+  <div class="section-title-wrap">
+    <h2 class="section-title" data-i18n="features_title">قدرات وتقنيات المنصة الفضائية والبيئية</h2>
+    <p class="section-subtitle" data-i18n="features_subtitle">أحدث تقنيات الاستشعار عن بعد والذكاء الاصطناعي موجهة لخدمة الميدان الزراعي الأردني</p>
+  </div>
+
+  <div class="features-grid-4">
+    <!-- Card 1: 10m x 10m Satellite Drought Pixel Grid -->
+    <div class="feature-card frosted-card">
+      <div class="prediction-media-wrap">
+        <img class="prediction-img" src="/assets/predictions/forecast_pixel_grid.jpg" alt="10m × 10m Satellite Drought Pixel Grid" loading="lazy" style="display:none" onload="this.style.display='block'; this.nextElementSibling.style.display='none';" onerror="this.remove();">
+        <div class="telemetry-preview-card">
+          <div class="telemetry-preview-head">
+            <span data-i18n="card1_preview_head">شبكة بكسل Sentinel-2</span>
+            <span class="telemetry-pill" data-i18n="card1_preview_pill">10م × 10م</span>
+          </div>
+          <div class="pixel-grid-4x4" aria-label="10m × 10m Drought Pixel Classification">
+            <span class="pixel-cell optimal"></span><span class="pixel-cell optimal"></span><span class="pixel-cell mild"></span><span class="pixel-cell moderate"></span><span class="pixel-cell severe"></span><span class="pixel-cell moderate"></span>
+            <span class="pixel-cell optimal"></span><span class="pixel-cell mild"></span><span class="pixel-cell moderate"></span><span class="pixel-cell severe"></span><span class="pixel-cell severe"></span><span class="pixel-cell mild"></span>
+            <span class="pixel-cell optimal"></span><span class="pixel-cell optimal"></span><span class="pixel-cell mild"></span><span class="pixel-cell moderate"></span><span class="pixel-cell mild"></span><span class="pixel-cell optimal"></span>
+          </div>
+          <div class="telemetry-kv-grid">
+            <div class="telemetry-kv"><div class="k">NDVI</div><div class="v">0.58</div></div>
+            <div class="telemetry-kv"><div class="k">VCI</div><div class="v">0.42</div></div>
+            <div class="telemetry-kv"><div class="k" data-i18n="card1_preview_model">النموذج</div><div class="v">v2 ML</div></div>
+          </div>
+        </div>
+      </div>
+      <h3 style="margin:0 0 8px 0;font-size:1.08rem;color:var(--brand-telemetry);" data-i18n="feat_1_title">كشف الجفاف بدقة 10م × 10م</h3>
+      <p style="margin:0;font-size:0.86rem;color:var(--text-secondary);line-height:1.6;" data-i18n="feat_1_desc">
+        تقسيم الحقل والمزارع إلى خلايا بكسل دقيقة ملونة (أحمر، برتقالي، أصفر، أخضر) اعتماداً على مؤشرات VCI و NDVI وموديل CatBoost+LightGBM المدرب.
+      </p>
+    </div>
+
+    <!-- Card 2: Soil Moisture & FAO-56 Irrigation Forecast -->
+    <div class="feature-card frosted-card">
+      <div class="prediction-media-wrap">
+        <div class="telemetry-preview-card">
+          <div class="telemetry-preview-head">
+            <span data-i18n="card2_preview_head">تنبؤ الري وفق FAO-56</span>
+            <span class="telemetry-pill cyan" data-i18n="card2_preview_pill">4.8 م³/دونم</span>
+          </div>
+          <div class="telemetry-kv-grid">
+            <div class="telemetry-kv"><div class="k" data-i18n="card2_kv_soil">رطوبة التربة</div><div class="v">28.4%</div></div>
+            <div class="telemetry-kv"><div class="k">NDVI</div><div class="v">0.61</div></div>
+            <div class="telemetry-kv"><div class="k">VCI</div><div class="v">0.48</div></div>
+          </div>
+          <div class="telemetry-kv-grid">
+            <div class="telemetry-kv"><div class="k" data-i18n="card2_kv_lst">حرارة السطح</div><div class="v">34.2°C</div></div>
+            <div class="telemetry-kv"><div class="k">ET0</div><div class="v" data-i18n="card2_val_et0">6.4 مم</div></div>
+            <div class="telemetry-kv"><div class="k" data-i18n="card2_kv_quota">حصة الري</div><div class="v" data-i18n="card2_val_quota">4.8 م³</div></div>
+          </div>
+        </div>
+      </div>
+      <h3 style="margin:0 0 8px 0;font-size:1.08rem;color:var(--brand-telemetry);" data-i18n="feat_3_title">حساب الري التعويضي الدقيق</h3>
+      <p style="margin:0;font-size:0.86rem;color:var(--text-secondary);line-height:1.6;" data-i18n="feat_3_desc">
+        احتساب التبخر-نتح المرجعي (ET0) وفق معادلات منظمة الأغذية والزراعة (FAO-56) وتحديد كمية المياه المطلوبة بالمتر المكعب للدونم بدقة متناهية.
+      </p>
+    </div>
+
+    <!-- Card 3: Leaf Diagnostics & Grad-CAM Heatmap -->
+    <div class="feature-card frosted-card">
+      <div class="prediction-media-wrap">
+        <div class="telemetry-preview-card">
+          <div class="telemetry-preview-head">
+            <span data-i18n="card3_preview_head">رؤية الأوراق · GRAD-CAM</span>
+            <span class="telemetry-pill warn" data-i18n="card3_preview_pill">ثقة 96.4%</span>
+          </div>
+          <div class="gradcam-preview-bar">
+            <span data-i18n="card3_gradcam_diag">طماطم · اللفحة المبكرة</span>
+            <span data-i18n="card3_gradcam_roi">منطقة التركيز</span>
+          </div>
+          <div class="telemetry-kv-grid">
+            <div class="telemetry-kv"><div class="k" data-i18n="card3_kv_species">المحصول</div><div class="v" data-i18n="card3_val_species">طماطم</div></div>
+            <div class="telemetry-kv"><div class="k" data-i18n="card3_kv_class">التصنيف</div><div class="v" data-i18n="card3_val_class">لفحة</div></div>
+            <div class="telemetry-kv"><div class="k" data-i18n="card3_kv_heatmap">الخريطة الحرارية</div><div class="v" data-i18n="card3_val_heatmap">نشطة</div></div>
+          </div>
+        </div>
+      </div>
+      <h3 style="margin:0 0 8px 0;font-size:1.08rem;color:var(--brand-telemetry);" data-i18n="feat_2_title">تشخيص أمراض الأوراق المباشر</h3>
+      <p style="margin:0;font-size:0.86rem;color:var(--text-secondary);line-height:1.6;" data-i18n="feat_2_desc">
+        التقاط صور أوراق النبات عبر كاميرا الهاتف مباشرة وتحديد المرض بدقة مع توليد خريطة انتباه حراري (Grad-CAM) لتفسير سبب التشخيص بصرياً.
+      </p>
+    </div>
+
+    <!-- Card 4: Local Smart Agronomic Advisor (Qwen RAG) -->
+    <div class="feature-card frosted-card">
+      <div class="prediction-media-wrap">
+        <div class="telemetry-preview-card">
+          <div class="telemetry-preview-head">
+            <span data-i18n="card4_preview_head">محرك Qwen RAG المحلي</span>
+            <span class="telemetry-pill" data-i18n="card4_preview_pill">محلي 100%</span>
+          </div>
+          <div class="telemetry-kv-grid">
+            <div class="telemetry-kv"><div class="k" data-i18n="card4_kv_corpus">المراجع</div><div class="v" data-i18n="card4_val_corpus">الزراعة+FAO</div></div>
+            <div class="telemetry-kv"><div class="k" data-i18n="card4_kv_cloud">السحابة</div><div class="v">0%</div></div>
+            <div class="telemetry-kv"><div class="k" data-i18n="card4_kv_privacy">الخصوصية</div><div class="v" data-i18n="card4_val_privacy">محلي</div></div>
+          </div>
+          <div style="font-size:0.72rem;color:#E2E8F0;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.12);border-radius:6px;padding:6px 8px;font-family:var(--font-mono);" data-i18n="card4_ready_msg">
+            &gt; التوجيه الزراعي الموثق جاهز
+          </div>
+        </div>
+      </div>
+      <h3 style="margin:0 0 8px 0;font-size:1.08rem;color:var(--brand-telemetry);" data-i18n="feat_4_title">المستشار الزراعي الذكي (Qwen RAG)</h3>
+      <p style="margin:0;font-size:0.86rem;color:var(--text-secondary);line-height:1.6;" data-i18n="feat_4_desc">
+        محرك إجابات زراعي محلي فائق السرعة يعمل بنسبة 100% دون أي اتصال بخوادم خارجية، ويجيب مستنداً إلى مراجع وزارة الزراعة المعتمدة.
+      </p>
+    </div>
+  </div>
+
+  <!-- Forecast Horizon Flow Line SVG Micro-Animation -->
+  <div class="je-forecast-flow-card">
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+      <div>
+        <span class="badge-botanical-emerald" dir="ltr" data-i18n="flow_badge">DUAL-HORIZON ML PIPELINE · drought_forecaster_v2.joblib</span>
+        <h3 style="margin:10px 0 0;font-size:1.2rem;color:var(--text-primary);" data-i18n="flow_title">التنبؤ المستمر متعدد المعدلات للجفاف والغطاء النباتي</h3>
+      </div>
+      <span class="mono-badge emerald" dir="ltr">ALL GOVERNORATES · 4 ECOLOGICAL REGIMES</span>
+    </div>
+
+    <div class="je-flow-svg-wrap" aria-hidden="true">
+      <svg viewBox="0 0 900 54" style="width:100%;height:54px;display:block;">
+        <defs>
+          <linearGradient id="jeFlowGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stop-color="#156D36"/>
+            <stop offset="50%" stop-color="#10A37F"/>
+            <stop offset="100%" stop-color="#38BDF8"/>
+          </linearGradient>
+        </defs>
+        <path class="je-flow-line-bg" d="M 60 27 L 840 27"/>
+        <path class="je-flow-line-animated" d="M 60 27 L 840 27"/>
+        <circle cx="60" cy="27" r="9" fill="#156D36"/>
+        <circle cx="450" cy="27" r="9" fill="#10A37F"/>
+        <circle cx="840" cy="27" r="9" fill="#0284C7"/>
+      </svg>
+    </div>
+
+    <div class="je-flow-steps-grid">
+      <div class="je-flow-step-card">
+        <span class="je-flow-step-badge">01 · SATELLITE INGEST</span>
+        <strong style="font-size:0.95rem;color:var(--text-primary);" data-i18n="flow_step_1_t">سحب بيانات Sentinel-2 والطقس الحي</strong>
+        <span style="font-size:0.82rem;color:var(--text-secondary);" data-i18n="flow_step_1_d">نطاقات طيفية 10م ومؤشرات الرطوبة وحرارة السطح</span>
+      </div>
+      <div class="je-flow-step-card">
+        <span class="je-flow-step-badge">+5d PHYSICAL TELEMETRY</span>
+        <strong style="font-size:0.95rem;color:var(--text-primary);" data-i18n="flow_step_2_t">التنبؤ الفيزيائي لـ +5 أيام (المسار A)</strong>
+        <span style="font-size:0.82rem;color:var(--text-secondary);" data-i18n="flow_step_2_d">6 متغيرات فيزيائية وطيفية مستمرة (129 خاصية)</span>
+      </div>
+      <div class="je-flow-step-card">
+        <span class="je-flow-step-badge">+1m / +2m VCI OUTLOOK</span>
+        <strong style="font-size:0.95rem;color:var(--text-primary);" data-i18n="flow_step_3_t">التوقعات الشهرية +1 و +2 شهر (المسار B)</strong>
+        <span style="font-size:0.82rem;color:var(--text-secondary);" data-i18n="flow_step_3_d">تجميع زمني MIDAS ومؤشر شدة الجفاف (0-100%)</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- SECTION D: 4-PILLAR ECOLOGICAL & SOIL DIVERSITY SHOWCASE -->
+<section class="landing-section" id="basins">
+  <div class="section-title-wrap">
+    <span class="badge-botanical-emerald" style="margin-bottom:10px;" data-i18n="eco_badge">معايرة بيئية وتربوية · كافة محافظات المملكة</span>
+    <h2 class="section-title" data-i18n="basins_title">تنوع البيئات وأنواع التربة في الأردن</h2>
+    <p class="section-subtitle" data-i18n="basins_subtitle">
+      تم تدريب نماذج عين الأردن ومعايرتها عبر كامل الطيف المناخي وأنواع التربة وكثافات الغطاء النباتي في المملكة، مما يجعلها قابلة للتشغيل الفوري في أي مزرعة أو حقل بجميع محافظات الأردن.
+    </p>
+  </div>
+
+  <div class="je-ecosystems-grid">
+    <!-- Pillar 1: Arid & Badia Ecosystems (Desert/Camel Landscape) -->
+    <article class="je-ecosystem-card">
+      <div class="je-ecosystem-media">
+        <img src="assets/jordan_nature/wadi_araba_landscape.jpg" alt="Arid Badia Desert and Camel Ecosystem in Jordan" loading="lazy">
+        <div class="je-ecosystem-scrim" aria-hidden="true"></div>
+        <div class="je-ecosystem-media-overlay">
+          <span class="je-ecosystem-pill gold">
+            <svg viewBox="0 0 24 24" aria-hidden="true" style="width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+            <span data-i18n="eco_1_pill">البيئات الصحراوية والبادية</span>
+          </span>
+        </div>
+      </div>
+      <div class="je-ecosystem-body">
+        <h3 class="je-ecosystem-title" data-i18n="eco_1_title">البيئات الصحراوية والبادية</h3>
+        <p class="je-ecosystem-desc" data-i18n="eco_1_desc">
+          معايرة للتربة الرملية والجيرية تحت الإجهاد الحراري المرتفع، لرصد الغطاء الرعوي المتناثر واستدامة الزراعات الصحراوية والمراعي الطبيعية.
+        </p>
+        <div class="je-ecosystem-meta-row">
+          <span class="je-ecosystem-tag" data-i18n="eco_1_t1">تربة رملية وجيرية</span>
+          <span class="je-ecosystem-tag" data-i18n="eco_1_t2">إجهاد حراري مرتفع</span>
+        </div>
+      </div>
+    </article>
+
+    <!-- Pillar 2: Rainfed Agricultural Plains -->
+    <article class="je-ecosystem-card">
+      <div class="je-ecosystem-media">
+        <img src="assets/jordan_nature/jordan_valley_farms.jpg" alt="Rainfed Agricultural Plains and Rolling Hills in Jordan" loading="lazy">
+        <div class="je-ecosystem-scrim" aria-hidden="true"></div>
+        <div class="je-ecosystem-media-overlay">
+          <span class="je-ecosystem-pill">
+            <svg viewBox="0 0 24 24" aria-hidden="true" style="width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>
+            <span data-i18n="eco_2_pill">السهول الزراعية البعلية</span>
+          </span>
+        </div>
+      </div>
+      <div class="je-ecosystem-body">
+        <h3 class="je-ecosystem-title" data-i18n="eco_2_title">السهول الزراعية البعلية</h3>
+        <p class="je-ecosystem-desc" data-i18n="eco_2_desc">
+          نمذجة دقيقة لاحتفاظ التربة الحمراء الخصبة (Terra Rossa) بالرطوبة، وديناميكيات المحاصيل الحقلية الموسمية والإنذار المبكر لنقص المياه.
+        </p>
+        <div class="je-ecosystem-meta-row">
+          <span class="je-ecosystem-tag" data-i18n="eco_2_t1">تربة حمراء خصبة</span>
+          <span class="je-ecosystem-tag" data-i18n="eco_2_t2">احتفاظ موسمي بالرطوبة</span>
+        </div>
+      </div>
+    </article>
+
+    <!-- Pillar 3: Highland & Forested Terrains -->
+    <article class="je-ecosystem-card">
+      <div class="je-ecosystem-media">
+        <img src="assets/jordan_nature/ajloun_olive_groves.jpg" alt="Jordanian Highland Forests and Olive Terrains" loading="lazy">
+        <div class="je-ecosystem-scrim" aria-hidden="true"></div>
+        <div class="je-ecosystem-media-overlay">
+          <span class="je-ecosystem-pill">
+            <svg viewBox="0 0 24 24" aria-hidden="true" style="width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;"><path d="m8 3 4 8 5-5 5 15H2L8 3z"/></svg>
+            <span data-i18n="eco_3_pill">المرتفعات الجبلية والغابات</span>
+          </span>
+        </div>
+      </div>
+      <div class="je-ecosystem-body">
+        <h3 class="je-ecosystem-title" data-i18n="eco_3_title">المرتفعات الجبلية والغابات</h3>
+        <p class="je-ecosystem-desc" data-i18n="eco_3_desc">
+          مراعاة تدرجات الارتفاع الحادة والمناخ الجبلي المعتدل، وتتبع صحة الغطاء النباتي الكثيف في بساتين الزيتون والمحميات الحرجية.
+        </p>
+        <div class="je-ecosystem-meta-row">
+          <span class="je-ecosystem-tag" data-i18n="eco_3_t1">تدرجات ارتفاع جبلية</span>
+          <span class="je-ecosystem-tag" data-i18n="eco_3_t2">غطاء نباتي دائم الكثافة</span>
+        </div>
+      </div>
+    </article>
+
+    <!-- Pillar 4: Irrigated Valley & Rift Zones -->
+    <article class="je-ecosystem-card">
+      <div class="je-ecosystem-media">
+        <img src="assets/jordan_nature/jordan_citrus_crops.jpg" alt="Irrigated Rift Valley Orchards and Intensive Cultivation" loading="lazy">
+        <div class="je-ecosystem-scrim" aria-hidden="true"></div>
+        <div class="je-ecosystem-media-overlay">
+          <span class="je-ecosystem-pill">
+            <svg viewBox="0 0 24 24" aria-hidden="true" style="width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;"><path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/></svg>
+            <span data-i18n="eco_4_pill">الأغوار وبيئات الغور</span>
+          </span>
+        </div>
+      </div>
+      <div class="je-ecosystem-body">
+        <h3 class="je-ecosystem-title" data-i18n="eco_4_title">الأغوار وبيئات الغور الزراعية</h3>
+        <p class="je-ecosystem-desc" data-i18n="eco_4_desc">
+          مصممة للتربة الرسوبية الخصبة ومعدلات التبخر-نتح المرتفعة، لدعم جدولة الري الدقيقة للزراعات المحمية والبساتين على مدار العام.
+        </p>
+        <div class="je-ecosystem-meta-row">
+          <span class="je-ecosystem-tag" data-i18n="eco_4_t1">تربة رسوبية وتبخر مرتفع</span>
+          <span class="je-ecosystem-tag" data-i18n="eco_4_t2">زراعة مكثفة طوال العام</span>
+        </div>
+      </div>
+    </article>
+  </div>
+
+  <div class="je-ecosystem-calibration-bar">
+    <div style="max-width:780px;">
+      <strong style="display:block;font-size:1rem;color:var(--text-primary);margin-bottom:4px;" data-i18n="eco_cal_title">جاهزية تشغيلية في كافة محافظات المملكة</strong>
+      <span style="font-size:0.88rem;color:var(--text-secondary);line-height:1.6;" data-i18n="eco_cal_desc">
+        سواء كانت مزرعتك في البادية، السهول، المرتفعات الجبلية، أو الأغوار، تتكيف نماذجنا تلقائياً مع بصمة التربة والمناخ المحلي لموقعك.
+      </span>
+    </div>
+    <a href="register.html" class="je-uiverse-pill-primary" data-i18n="hero_cta_start">ابدأ الآن وانضم للمنظومة</a>
+  </div>
+</section>
+
+<!-- COMPREHENSIVE REPORTS STUDIO & DOCUMENTATION CENTER -->
+<section class="landing-section" id="reports-studio">
+  <div class="je-studio-shell">
+    <div class="je-studio-header">
+      <div>
+        <div class="landing-eyebrow" data-i18n="studio_eyebrow">استوديو التقارير والوثائق الذكي · متوافق مع الهاتف والحاسوب</div>
+        <h2 class="landing-section-title" style="margin:6px 0 8px;" data-i18n="studio_title">إعداد التقارير الزراعية الشاملة وإرفاق الوثائق وملفات PDF</h2>
+        <p class="landing-section-sub" style="margin:0;max-width:780px;" data-i18n="studio_sub">
+          أنشئ تقريراً تنفيذياً متكاملاً لمدة 5 أيام أو لعدة أشهر مدعوماً بنموذج الجفاف المستمر، مع تخصيص نوع الأسمدة والجرعة والري، وإضافة وثائقك وملفات PDF مباشرة إلى مكتبة المعرفة المحلية (RAG) من الكمبيوتر أو التليفون.
+        </p>
+      </div>
+      <div class="je-studio-mobile-badge">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/></svg>
+        <span data-i18n="studio_mobile_ready">جاهز للإعداد والمشاركة من التليفون (5 أيام / شهور)</span>
+      </div>
+    </div>
+
+    <div class="je-studio-tabs" role="tablist" aria-label="Reports Studio Tabs">
+      <button type="button" class="je-studio-tab active" data-studio-tab="report" role="tab" aria-selected="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+        <span data-i18n="studio_tab_report">تجهيز تقرير شامل (5 أيام أو شهور)</span>
+      </button>
+      <button type="button" class="je-studio-tab" data-studio-tab="docs" role="tab" aria-selected="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        <span data-i18n="studio_tab_docs">إضافة الوثائق وملفات PDF للمعرفة (RAG)</span>
+      </button>
+    </div>
+
+    <!-- PANEL 1: REPORT BUILDER & LIVE PREVIEW -->
+    <div class="je-studio-panel active" id="je-studio-panel-report" role="tabpanel">
+      <div class="je-studio-grid">
+        <form class="je-studio-card" id="je-studio-report-form" novalidate>
+          <div class="je-studio-card-head">
+            <h3 data-i18n="studio_form_title">محددات الحقل ونوع الأسمدة والمدة الزمنية</h3>
+            <span class="je-studio-pill-tag" data-i18n="studio_model_badge">drought_forecaster_v2 · 24 منطقة بيئية</span>
+          </div>
+
+          <div class="je-studio-field-grid">
+            <div class="je-studio-field">
+              <label for="je-rep-farm" data-i18n="studio_lbl_farm">اسم المزرعة / المشروع</label>
+              <input id="je-rep-farm" type="text" value="مزرعة عين الأردن النموذجية" data-i18n-placeholder="studio_ph_farm" placeholder="مثال: مزرعة دير علا الشمالية" />
+            </div>
+            <div class="je-studio-field">
+              <label for="je-rep-region" data-i18n="studio_lbl_region">المنطقة البيئية / المحافظة</label>
+              <select id="je-rep-region">
+                <option value="Balqa_Deir_Alla">البلقاء - دير علا (Balqa - Deir Alla)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="je-studio-field">
+            <label data-i18n="studio_lbl_horizon">نطاق التقرير الزمني الشامل (5 أيام أو شهور)</label>
+            <input type="hidden" id="je-rep-horizon" value="5d" />
+            <div class="je-horizon-pills" id="je-horizon-pills" role="group" aria-label="Forecast Horizon">
+              <button type="button" class="je-horizon-btn active" data-horizon="5d" data-i18n="studio_h_5d">5 أيام (+5d)</button>
+              <button type="button" class="je-horizon-btn" data-horizon="1m" data-i18n="studio_h_1m">شهر واحد (1m)</button>
+              <button type="button" class="je-horizon-btn" data-horizon="2m" data-i18n="studio_h_2m">شهران (2m)</button>
+              <button type="button" class="je-horizon-btn" data-horizon="3m" data-i18n="studio_h_3m">3 أشهر (3m)</button>
+              <button type="button" class="je-horizon-btn" data-horizon="6m" data-i18n="studio_h_6m">6 أشهر (6m)</button>
+              <button type="button" class="je-horizon-btn" data-horizon="12m" data-i18n="studio_h_12m">12 شهراً (سنوي)</button>
+            </div>
+          </div>
+
+          <div class="je-studio-field-grid je-studio-field-grid-3">
+            <div class="je-studio-field">
+              <label for="je-rep-crop" data-i18n="studio_lbl_crop">المحصول المستهدف</label>
+              <select id="je-rep-crop">
+                <option value="Tomato" data-i18n="crop_tomato">بندورة (طماطم)</option>
+                <option value="Olive" data-i18n="crop_olive">زيتون</option>
+                <option value="Citrus" data-i18n="crop_citrus">حمضيات / ليمون</option>
+                <option value="Potato" data-i18n="crop_potato">بطاطا</option>
+                <option value="Cucumber" data-i18n="crop_cucumber">خيار</option>
+                <option value="Date_Palm" data-i18n="crop_palm">نخيل</option>
+                <option value="Wheat" data-i18n="crop_wheat">قمح / حبوب</option>
+              </select>
+            </div>
+            <div class="je-studio-field">
+              <label for="je-rep-soil" data-i18n="studio_lbl_soil">نوع التربة</label>
+              <select id="je-rep-soil">
+                <option value="Loamy" data-i18n="soil_loamy">طميية متوازنة</option>
+                <option value="Sandy" data-i18n="soil_sandy">رملية خفيفة</option>
+                <option value="Clay" data-i18n="soil_clay">طينية ثقيلة</option>
+                <option value="Calcareous" data-i18n="soil_calcareous">كلسية / صفراء</option>
+              </select>
+            </div>
+            <div class="je-studio-field">
+              <label for="je-rep-irrigation" data-i18n="studio_lbl_irrigation">نظام الري</label>
+              <select id="je-rep-irrigation">
+                <option value="Drip" data-i18n="irr_drip">الري بالتنقيط</option>
+                <option value="Sprinkler" data-i18n="irr_sprinkler">الري بالرش</option>
+                <option value="Surface" data-i18n="irr_surface">الري السطحي / الغمر</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="je-studio-field-grid">
+            <div class="je-studio-field">
+              <label for="je-rep-area" data-i18n="studio_lbl_area">المساحة (دونم)</label>
+              <input id="je-rep-area" type="number" min="0.5" max="10000" step="0.5" value="25" />
+            </div>
+            <div class="je-studio-field">
+              <label for="je-rep-stage" data-i18n="studio_lbl_stage">مرحلة النمو</label>
+              <select id="je-rep-stage">
+                <option value="Vegetative" data-i18n="stage_veg">نمو خضري نشط</option>
+                <option value="Seedling" data-i18n="stage_seed">تأسيس وبادرات</option>
+                <option value="Flowering" data-i18n="stage_flower">إزهار وعقد ثمار</option>
+                <option value="Fruiting" data-i18n="stage_fruit">تعبئة ونضج المحصول</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="je-studio-fert-box">
+            <div class="je-studio-field-grid">
+              <div class="je-studio-field">
+                <label for="je-rep-fertilizer" data-i18n="studio_lbl_fert">نوع الأسمدة المستخدمة أو المقترحة</label>
+                <select id="je-rep-fertilizer">
+                  <option value="NPK_Balanced" data-i18n="fert_npk">NPK 20-20-20 + TE (متوازن قابل للذوبان)</option>
+                  <option value="High_Potassium" data-i18n="fert_high_k">عالي البوتاسيوم NPK 12-12-36 (تثبيت وتحمل الجفاف)</option>
+                  <option value="Calcium_Nitrate" data-i18n="fert_ca_n">نترات الكالسيوم 15.5-0-0 + CaO (صلابة وجودة الثمار)</option>
+                  <option value="Urea_Nitrogen" data-i18n="fert_urea">يوريا / نيتروجيني بطيء التحرر 46% N (دفع خضري)</option>
+                  <option value="Humic_Fulvic" data-i18n="fert_humic">أحماض هيوميك وفولفيك + منشط جذور</option>
+                  <option value="Organic_Compost" data-i18n="fert_organic">سماد عضوي متخمر (كمبوست معالج حرارياً)</option>
+                  <option value="Custom" data-i18n="fert_custom">تركيبة سمادية مخصصة (تُضبط من الملاحظات والوثائق)</option>
+                </select>
+              </div>
+              <div class="je-studio-field">
+                <label for="je-rep-fert-dosage" data-i18n="studio_lbl_dosage">معدل الجرعة / التركيز (اختياري)</label>
+                <input id="je-rep-fert-dosage" type="text" data-i18n-placeholder="studio_ph_dosage" placeholder="مثال: 4 كغم/دونم أو 1.5 جم/لتر" />
+              </div>
+            </div>
+          </div>
+
+          <div class="je-studio-field">
+            <label for="je-rep-notes" data-i18n="studio_lbl_notes">ملاحظات ميدانية وتعليمات خاصة للتقرير</label>
+            <textarea id="je-rep-notes" rows="2" data-i18n-placeholder="studio_ph_notes" placeholder="اكتب أي ملاحظات عن ملوحة المياه، إصابة ورقية، أو مواعيد تسميد سابقة لتضمينها داخل التقرير..."></textarea>
+          </div>
+
+          <div class="je-studio-attached-box">
+            <div class="je-studio-attached-head">
+              <span data-i18n="studio_lbl_attached">الوثائق والملفات المرفقة بالتقرير (RAG & PDFs)</span>
+              <button type="button" class="je-studio-inline-link" id="je-studio-goto-docs" data-i18n="studio_btn_add_doc">+ إرفاق وثيقة أو PDF جديدة</button>
+            </div>
+            <div class="je-studio-chips" id="je-rep-attached-chips">
+              <span class="je-studio-muted-note" data-i18n="studio_no_docs_selected">يمكنك اختيار وثائق من تبويب (إضافة الوثائق) ليتم الاستشهاد بها داخل التقرير.</span>
+            </div>
+          </div>
+
+          <div class="je-studio-actions">
+            <button type="button" class="je-uiverse-pill-primary je-studio-action-btn" id="je-rep-preview-btn">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+              <span data-i18n="studio_btn_preview">معاينة التقرير الفورية</span>
+            </button>
+            <button type="button" class="je-uiverse-pill-secondary je-studio-action-btn" id="je-rep-pdf-btn">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span data-i18n="studio_btn_pdf">تصدير ملف PDF شامل</span>
+            </button>
+            <button type="button" class="je-uiverse-pill-secondary je-studio-action-btn" id="je-rep-share-btn">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+              <span data-i18n="studio_btn_share">مشاركة / طباعة من الهاتف</span>
+            </button>
+          </div>
+          <div class="je-studio-status" id="je-rep-status" aria-live="polite"></div>
+        </form>
+
+        <div class="je-studio-preview-card" id="je-studio-preview-host">
+          <div class="je-studio-preview-empty">
+            <div class="je-studio-preview-icon">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M8 13h8"/><path d="M8 17h5"/></svg>
+            </div>
+            <h3 data-i18n="studio_prev_empty_t">معاينة التقرير التنفيذي التفاعلية</h3>
+            <p data-i18n="studio_prev_empty_d">
+              اختر المنطقة البيئية ونطاق التقرير (5 أيام أو 1 إلى 12 شهراً) وحدد نوع الأسمدة، ثم اضغط "معاينة التقرير الفورية" أو صدّر ملف PDF الجاهز للمشاركة عبر التليفون أو الطباعة الميدانية.
+            </p>
+            <div class="je-studio-preview-features">
+              <span data-i18n="studio_feat_1">جدول التسميد والجرعات المخصصة</span>
+              <span data-i18n="studio_feat_2">توقعات الجفاف +5d و VCI الشهري</span>
+              <span data-i18n="studio_feat_3">مراجع RAG والملفات المرفقة</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- PANEL 2: ADD DOCUMENTATIONS & PDF LIBRARY -->
+    <div class="je-studio-panel" id="je-studio-panel-docs" role="tabpanel" hidden>
+      <div class="je-studio-grid">
+        <form class="je-studio-card" id="je-studio-doc-form" novalidate>
+          <div class="je-studio-card-head">
+            <h3 data-i18n="studio_doc_upload_title">إضافة وثيقة أو ملف PDF أو صورة فحص إلى النظام</h3>
+            <span class="je-studio-pill-tag" data-i18n="studio_doc_formats">PDF · DOCX · TXT · MD · PNG · JPG</span>
+          </div>
+          <p class="je-studio-doc-intro" data-i18n="studio_doc_upload_desc">
+            ارفع ملفات الإرشاد الزراعي، جداول التسميد، تقارير فحص التربة/المياه PDF، أو صور الأوراق من التليفون أو الكمبيوتر لفهرستها في قاعدة المعرفة (Chroma RAG) وإرفاقها بتقاريرك.
+          </p>
+
+          <div class="je-studio-dropzone" id="je-doc-dropzone">
+            <input id="je-doc-file" type="file" accept=".pdf,.docx,.txt,.md,.png,.jpg,.jpeg,.webp" />
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            <strong id="je-doc-file-label" data-i18n="studio_doc_pick">اختر ملف PDF أو وثيقة أو صورة من الجهاز / الهاتف</strong>
+            <span data-i18n="studio_doc_pick_hint">يدعم المستندات والصور الميدانية من الكاميرا أو مدير الملفات</span>
+          </div>
+
+          <div class="je-studio-field-grid">
+            <div class="je-studio-field">
+              <label for="je-doc-title" data-i18n="studio_doc_lbl_title">عنوان الوثيقة / التوصيف</label>
+              <input id="je-doc-title" type="text" data-i18n-placeholder="studio_doc_ph_title" placeholder="مثال: برنامج تسميد NPK للبندورة المحمية 2026" />
+            </div>
+            <div class="je-studio-field">
+              <label for="je-doc-category" data-i18n="studio_doc_lbl_cat">التصنيف العلمي</label>
+              <select id="je-doc-category">
+                <option value="agronomy_fertilizer" data-i18n="doc_cat_fert">الأسمدة وبرامج التغذية</option>
+                <option value="irrigation_water" data-i18n="doc_cat_irr">الري وكفاءة المياه</option>
+                <option value="soil_analysis" data-i18n="doc_cat_soil">تحاليل التربة والملوحة</option>
+                <option value="crop_disease" data-i18n="doc_cat_disease">وقاية النبات والأمراض</option>
+                <option value="field_inspection" data-i18n="doc_cat_field">رصد ميداني وصور الحقل</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="je-studio-field">
+            <label for="je-doc-topic" data-i18n="studio_doc_lbl_topic">المحصول أو الموضوع المرتبط</label>
+            <input id="je-doc-topic" type="text" value="Tomato & Drip Irrigation Fertilization" data-i18n-placeholder="studio_doc_ph_topic" placeholder="مثال: Tomato, Olive, NPK, Salinity" />
+          </div>
+
+          <div class="je-studio-actions">
+            <button type="submit" class="je-uiverse-pill-primary je-studio-action-btn" id="je-doc-upload-btn">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+              <span data-i18n="studio_doc_submit">رفع وفهرسة الوثيقة في RAG وإتاحتها للتقرير</span>
+            </button>
+          </div>
+          <div class="je-studio-status" id="je-doc-status" aria-live="polite"></div>
+        </form>
+
+        <div class="je-studio-card">
+          <div class="je-studio-card-head">
+            <h3 data-i18n="studio_lib_title">مكتبة الوثائق والملفات المفهرسة (RAG)</h3>
+            <button type="button" class="je-studio-inline-link" id="je-studio-docs-refresh" data-i18n="studio_lib_refresh">تحديث القائمة</button>
+          </div>
+          <p class="je-studio-doc-intro" data-i18n="studio_lib_desc">
+            حدّد أي وثيقة أو ملف PDF من المكتبة ليُدرج ضمن مراجع تقريرك الزراعي القادم وملف PDF المُصدّر.
+          </p>
+          <div class="je-studio-docs-list" id="je-studio-docs-list">
+            <div class="je-studio-muted-note" data-i18n="studio_lib_loading">جارٍ تحميل الوثائق المفهرسة...</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- CONNECT WITH US & SUPPORT -->
+<section class="landing-section" id="support">
+  <div class="support-wrapper">
+    <div>
+      <span class="badge-un-cyan" style="margin-bottom:12px;" data-i18n="nav_support">تواصل معنا والدعم</span>
+      <h2 style="font-size:1.75rem;font-weight:800;color:var(--text-primary);margin:8px 0 14px 0;" data-i18n="support_title">الدعم الفني والتواصل المباشر</h2>
+      <p style="font-size:0.92rem;color:var(--text-secondary);line-height:1.65;margin-bottom:24px;" data-i18n="support_desc">
+        هل لديك استفسار حول تسجيل مزرعتك، قراءة المؤشرات الفضائية، أو ربط البيانات المؤسسية؟ فريقنا في الجامعة الأردنية فرع العقبة جاهز لخدمتك.
+      </p>
+
+      <div style="display:flex;flex-direction:column;gap:12px;font-size:0.88rem;color:var(--text-primary);">
+        <div><strong data-i18n="support_location_label">مركز الأبحاث والمقر:</strong> <span data-i18n="support_location_val">الجامعة الأردنية — فرع العقبة | قسم نظم المعلومات الحاسوبية</span></div>
+        <div><strong data-i18n="support_hours_label">ساعات العمل الميداني والتقني:</strong> <span data-i18n="support_hours_val">الأحد - الخميس | 08:30 صباحاً - 04:00 عصراً (بتوقيت الأردن)</span></div>
+        <div><strong data-i18n="support_email_label">البريد الإلكتروني الرسمي للدعم:</strong> <a href="mailto:support@jordanseye.jo" style="color:var(--un-cyan-light);font-weight:600;" dir="ltr">support@jordanseye.jo</a></div>
+      </div>
+    </div>
+
+    <div>
+      <h3 style="margin:0 0 12px 0;font-size:1.1rem;color:var(--text-primary);" data-i18n="support_form_title">أرسل رسالة أو استفساراً تقنياً</h3>
+      <form id="landing-contact-form" onsubmit="handleContactSubmit(event)" style="display:flex;flex-direction:column;gap:14px;">
+        <div style="display:flex;flex-direction:column;gap:5px;">
+          <label style="font-size:0.84rem;font-weight:600;color:var(--text-secondary);" data-i18n="support_name">الاسم الكامل *</label>
+          <input type="text" required data-i18n-placeholder="support_name_ph" placeholder="أدخل اسمك الكامل">
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:5px;">
+          <label style="font-size:0.84rem;font-weight:600;color:var(--text-secondary);" data-i18n="support_email">البريد الإلكتروني *</label>
+          <input type="email" required dir="ltr" placeholder="email@domain.jo">
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:5px;">
+          <label style="font-size:0.84rem;font-weight:600;color:var(--text-secondary);" data-i18n="support_msg">نص الرسالة أو الاستفسار *</label>
+          <textarea rows="3" required data-i18n-placeholder="support_msg_ph" placeholder="اكتب استفسارك هنا..."></textarea>
+        </div>
+
+        <button type="submit" class="je-uiverse-pill-primary" style="justify-content:center;margin-top:6px;" data-i18n="support_send">إرسال الرسالة الآن</button>
+      </form>
+    </div>
+  </div>
+</section>
+
+<!-- ENTERPRISE FOOTER -->
+<footer class="enterprise-footer">
+  <div class="footer-grid-4">
+    <div>
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;">
+        <img src="/assets/logo.png" alt="عين الأردن - Jordan's Eye" class="je-brand-logo">
+        <strong style="font-size:1.15rem;color:var(--text-primary);" data-i18n="app_name">عين الأردن</strong>
+      </div>
+      <p style="font-size:0.85rem;color:var(--text-secondary);line-height:1.6;margin:0 0 14px 0;" data-i18n="footer_desc">
+        منظومة الاستشعار الفضائي للزراعة الدقيقة والإنذار المبكر للجفاف لأحواض المياه في الأردن.
+      </p>
+      <span class="badge-un-cyan">UNEP &amp; FAO COMPLIANT</span>
+    </div>
+
+    <div>
+      <h4 style="font-size:0.92rem;margin:0 0 14px 0;color:var(--text-primary);" data-i18n="footer_links_title">روابط سريعة</h4>
+      <ul style="list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:10px;font-size:0.86rem;">
+        <li><a href="login.html" data-i18n="nav_login">تسجيل الدخول</a></li>
+        <li><a href="register.html" data-i18n="nav_register">إنشاء حساب</a></li>
+        <li><a href="metrics-guide.html" style="color:var(--brand-telemetry);font-weight:600;" data-i18n="nav_metrics_guide">تعريف المقاييس والوحدات</a></li>
+        <li><a href="#basins" data-i18n="nav_basins">تنوع البيئات والتربة</a></li>
+      </ul>
+    </div>
+
+    <div>
+      <h4 style="font-size:0.92rem;margin:0 0 14px 0;color:var(--text-primary);" data-i18n="footer_standards_title">المعايير والحوكمة</h4>
+      <ul style="list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:10px;font-size:0.86rem;color:var(--text-secondary);">
+        <li data-i18n="footer_fao">منهجية FAO-56 وSentinel-2</li>
+        <li data-i18n="footer_open">سياسة البيانات البيئية المفتوحة</li>
+        <li data-i18n="footer_wcag">الامتثال لـ WCAG 2.1 AA</li>
+      </ul>
+    </div>
+
+    <div>
+      <h4 style="font-size:0.92rem;margin:0 0 14px 0;color:var(--text-primary);" data-i18n="footer_contact">التواصل والإسناد</h4>
+      <p style="font-size:0.84rem;color:var(--text-secondary);line-height:1.6;margin:0 0 10px 0;" data-i18n="footer_mission">
+        حوكمة دقيقة للمياه واستدامة بيئية للأردن.
+      </p>
+      <div style="font-size:0.78rem;color:var(--text-muted);" data-i18n="footer_copyright">عين الأردن © 2026 · الجامعة الأردنية - فرع العقبة (قسم نظم المعلومات الحاسوبية) · جميع الحقوق محفوظة.</div>
+    </div>
+  </div>
+</footer>
+
+<script>
+function openApkInstallGuide() {
+  var backdrop = document.getElementById('je-apk-guide-modal');
+  if (!backdrop) {
+    backdrop = document.createElement('div');
+    backdrop.id = 'je-apk-guide-modal';
+    backdrop.className = 'farm-status-modal-backdrop';
+    backdrop.innerHTML =
+      '<div class="farm-status-modal-card" style="max-width:540px;">' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;">' +
+          '<h3 style="margin:0;font-size:1.1rem;" data-i18n="mobile_install_modal_title"></h3>' +
+          '<button type="button" class="ghost" style="padding:6px 12px;min-height:44px;" onclick="document.getElementById(\'je-apk-guide-modal\').classList.remove(\'active\')" data-i18n="close_btn"></button>' +
+        '</div>' +
+        '<p style="font-size:0.9rem;color:var(--text-secondary);margin:0 0 14px 0;line-height:1.6;" data-i18n="mobile_install_modal_desc"></p>' +
+        '<div style="display:flex;flex-direction:column;gap:8px;margin-bottom:16px;">' +
+          '<div class="status-pill-box" style="font-size:0.84rem;" data-i18n="mobile_install_step_1"></div>' +
+          '<div class="status-pill-box" style="font-size:0.84rem;" data-i18n="mobile_install_step_2"></div>' +
+          '<div class="status-pill-box" style="font-size:0.84rem;" data-i18n="mobile_install_step_3"></div>' +
+        '</div>' +
+        '<div style="display:flex;justify-content:flex-end;gap:10px;">' +
+          '<a href="/downloads/jordans-eye.apk" download="jordans-eye.apk" class="je-uiverse-pill-primary" data-i18n="mobile_download_apk"></a>' +
+        '</div>' +
+      '</div>';
+    backdrop.addEventListener('click', function(ev) {
+      if (ev.target === backdrop) backdrop.classList.remove('active');
+    });
+    document.body.appendChild(backdrop);
+  }
+  if (window.I18N) I18N.apply(backdrop);
+  backdrop.classList.add('active');
+}
+
+function handleApkDownload(e) {
+  fetch('/downloads/jordans-eye.apk', { method: 'HEAD' }).then(function(res) {
+    if (!res.ok) {
+      openApkInstallGuide();
+    }
+  }).catch(function() {
+    openApkInstallGuide();
+  });
+}
+
+function handleContactSubmit(e) {
+  e.preventDefault();
+  if (window.UI && window.UI.toast) {
+    window.UI.toast(I18N.t('support_sent_ok'));
+  } else {
+    alert(I18N.t('support_sent_ok'));
+  }
+  e.target.reset();
+}
+
+function initPredictionVisualFallbacks() {
+  document.querySelectorAll('.prediction-img').forEach(function (img) {
+    var fallback = img.nextElementSibling;
+    if (!fallback) return;
+    if (img.complete) {
+      if (img.naturalWidth > 0) {
+        img.style.display = 'block';
+        fallback.style.display = 'none';
+      } else {
+        img.remove();
+      }
+    }
+  });
+}
+
+document.addEventListener('DOMContentLoaded', function() {
+  if (window.I18N) I18N.apply();
+  initPredictionVisualFallbacks();
+  if (window.Auth && window.Auth.get && window.API && window.API.get) {
+    var activeSess = window.Auth.get();
+    if (activeSess && activeSess.token) {
+      window.API.get(window.API.EP.auth_me).then(function(res) {
+        if (!res || !res.user) return;
+        var merged = Object.assign({}, activeSess, res.user, { token: activeSess.token });
+        if (window.Auth.set) window.Auth.set(merged);
+        var dashHref = (window.Auth.HOME && window.Auth.HOME[merged.role]) || 'farmer.html';
+        var navDash = document.getElementById('nav-continue-dashboard');
+        var heroDash = document.getElementById('hero-continue-dashboard');
+        var navLogin = document.getElementById('nav-login-link');
+        var navReg = document.getElementById('nav-register-link');
+        var heroReg = document.getElementById('hero-cta-register');
+        if (navDash) { navDash.href = dashHref; navDash.style.display = 'inline-flex'; }
+        if (heroDash) { heroDash.href = dashHref; heroDash.style.display = 'inline-flex'; }
+        if (navLogin) navLogin.style.display = 'none';
+        if (navReg) navReg.style.display = 'none';
+        if (heroReg) heroReg.style.display = 'none';
+      }).catch(function(err) {
+        if (err && (err.status === 401 || err.status === 403 || err.status === 404)) {
+          if (window.Auth.clear) window.Auth.clear();
+        }
+      });
+    } else if (activeSess && !activeSess.token && window.Auth.clear) {
+      window.Auth.clear();
+    }
+  }
+  if (window.JordanGlobe && window.JordanGlobe.mount) {
+    window.JordanGlobe.mount('#globe-container', {
+      lat: 31.95,
+      lng: 35.91,
+      altitude: 1.75,
+      enableZoom: false,
+      autoRotateSpeed: 0.48
+    });
+  } else if (window.Jordan3DGlobe && window.Jordan3DGlobe.init) {
+    window.Jordan3DGlobe.init('globe-container', {
+      lat: 31.95,
+      lng: 35.91,
+      altitude: 1.75,
+      enableZoom: false,
+      autoRotateSpeed: 0.48
+    });
+  }
+});
+</script>
+</body>
+</html>

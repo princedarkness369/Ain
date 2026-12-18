@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://server.arcgisonline.com https://*.arcgisonline.com https://*.tile.openstreetmap.org; connect-src 'self' https://server.arcgisonline.com https://*.arcgisonline.com https://*.tile.openstreetmap.org; media-src 'self' blob:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<script>try{var t=localStorage.getItem('je_theme')||localStorage.getItem('theme')||'light';if(t!=='dark'&&t!=='light')t='light';document.documentElement.setAttribute('data-theme',t);document.documentElement.dataset.theme=t;}catch(e){}</script>
+<title>تسجيل الخروج | Jordan's Eye (عين الأردن)</title>
+<link rel="icon" type="image/png" href="/assets/logo.png">
+<link rel="apple-touch-icon" href="/assets/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Noto+Naskh+Arabic:wght@400;500;600;700&family=Source+Sans+3:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/base.css">
+<link rel="stylesheet" href="css/openai_green.css">
+<link rel="stylesheet" href="css/theme.css">
+<script src="js/i18n.js"></script>
+<script src="js/api.js"></script>
+<script src="js/auth.js"></script>
+<script src="js/tooltips.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/botanical_leaves.js" defer></script>
+<style>
+.logout-viewport {
+  min-height: 100vh;
+  width: 100vw;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  position: relative;
+  overflow: hidden;
+  background: var(--bg-app);
+  color: var(--text-primary);
+}
+.logout-ambient-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  overflow: hidden;
+}
+.logout-ambient-backdrop img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: blur(22px) brightness(0.95) saturate(1.1);
+  opacity: 0.16;
+  transform: scale(1.08);
+}
+[data-theme="dark"] .logout-ambient-backdrop img {
+  filter: blur(18px) brightness(0.32) saturate(1.15);
+  opacity: 0.72;
+}
+.logout-ambient-backdrop::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at center, rgba(243, 247, 245, 0.4) 0%, rgba(243, 247, 245, 0.92) 100%);
+}
+[data-theme="dark"] .logout-ambient-backdrop::after {
+  background: radial-gradient(circle at center, rgba(18, 38, 32, 0.48) 0%, rgba(18, 38, 32, 0.94) 100%);
+}
+.logout-card-container {
+  position: relative;
+  z-index: 5;
+  max-width: 820px;
+  width: 100%;
+  background: var(--bg-surface-frosted);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--border-structural);
+  border-radius: 20px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.14);
+  display: grid;
+  grid-template-columns: 1fr 1.25fr;
+  overflow: hidden;
+}
+[data-theme="dark"] .logout-card-container {
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+}
+.logout-image-pane {
+  padding: 16px;
+  display: flex;
+  align-items: stretch;
+}
+.logout-framed-photo {
+  width: 100%;
+  height: 100%;
+  min-height: 320px;
+  object-fit: cover;
+  border-radius: 14px;
+  border: 1px solid var(--border-structural);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+}
+.logout-content-pane {
+  padding: 32px 32px 32px 24px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.btn-primary-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px 24px;
+  background: var(--brand-emerald);
+  color: #FFFFFF;
+  font-weight: 700;
+  font-size: 0.95rem;
+  border-radius: 999px;
+  text-decoration: none;
+  transition: all 140ms ease;
+  border: none;
+  cursor: pointer;
+}
+.btn-primary-action:hover {
+  background: var(--brand-emerald-dark);
+  color: #FFFFFF;
+  transform: translateY(-1px);
+}
+.btn-secondary-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 11px 20px;
+  background: var(--bg-surface-subtle);
+  color: var(--text-primary);
+  font-weight: 600;
+  font-size: 0.9rem;
+  border-radius: 999px;
+  text-decoration: none;
+  border: 1px solid var(--border-structural);
+  transition: all 140ms ease;
+}
+.btn-secondary-action:hover {
+  border-color: var(--brand-emerald);
+  color: var(--brand-emerald);
+}
+@media (max-width: 780px) {
+  .logout-card-container {
+    grid-template-columns: 1fr;
+  }
+  .logout-image-pane {
+    height: 200px;
+  }
+  .logout-framed-photo {
+    min-height: unset;
+  }
+  .logout-content-pane {
+    padding: 24px;
+  }
+}
+</style>
+</head>
+<body>
+<div class="logout-viewport">
+  <!-- Soft-Blurred Ambient Botanical Backdrop -->
+  <div class="logout-ambient-backdrop">
+    <img src="assets/botanical/radial_foliage.jpg" alt="Ambient Botanical Environmental Backdrop">
+  </div>
+
+  <div class="logout-card-container">
+    <!-- Unblurred Framed Botanical Photograph -->
+    <div class="logout-image-pane">
+      <img src="assets/botanical/sprout_field.jpg" alt="Botanical Plant Sprout in Field" class="logout-framed-photo">
+    </div>
+
+    <!-- Frosted-Glass Confirmation Content -->
+    <div class="logout-content-pane">
+      <div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:16px;">
+          <span class="badge-un-cyan">
+            <span class="status-dot" style="background:var(--brand-emerald);"></span>
+            UNEP &amp; FAO PLATFORM SECURITY
+          </span>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <button type="button" class="je-icon-toggle-btn" data-je-translate-icon onclick="window.I18N && I18N.toggle()" aria-label="تبديل اللغة / Switch Language" title="تبديل اللغة / Switch Language">
+              <svg viewBox="0 0 24 24" aria-hidden="true" style="width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0;"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg>
+            </button>
+            <button type="button" class="je-icon-toggle-btn" data-je-theme-icon onclick="window.I18N && I18N.toggleTheme()" aria-label="تبديل المظهر / Toggle Theme" title="تبديل المظهر / Toggle Theme">
+              <svg viewBox="0 0 24 24" aria-hidden="true" style="width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0;"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <h1 style="font-size:1.55rem;font-weight:800;color:var(--text-primary);margin:0 0 8px 0;letter-spacing:-0.01em;">
+          تم تسجيل الخروج بنجاح
+        </h1>
+        <p style="font-size:0.88rem;color:var(--text-secondary);margin:0 0 20px 0;line-height:1.55;">
+          تم إنهاء جلستك وإخلاء مفاتيح التوثيق وتأمين المعطيات البيئية المحلية لمنظومة عين الأردن بنجاح.
+        </p>
+
+        <div style="background:var(--bg-surface-subtle);border:1px solid var(--border-structural);border-radius:12px;padding:12px 14px;margin-bottom:24px;">
+          <div style="font-size:0.8rem;color:var(--text-primary);display:flex;flex-direction:column;gap:6px;">
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span class="status-dot status-dot-optimal"></span>
+              <span>تم إخلاء الذاكرة المؤقتة وبيانات الحقل الزراعي.</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span class="status-dot status-dot-optimal"></span>
+              <span>تشفير الاتصال والامتثال لمعايير السيادة الرقمية الوطنية 2026.</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <a href="login.html" class="btn-primary-action">
+          <span data-i18n="nav_login">تسجيل الدخول مجدداً</span>
+          <svg viewBox="0 0 24 24" style="width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2.5;"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+        </a>
+        <a href="index.html" class="btn-secondary-action">
+          <span>العودة إلى الصفحة الرئيسية للعين</span>
+        </a>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+// Automatically clear any cached tokens when this page is visited
+document.addEventListener('DOMContentLoaded', function() {
+  if (window.I18N) {
+    I18N.apply();
+    if (I18N.syncThemeUI) I18N.syncThemeUI();
+  }
+  try {
+    if (window.Auth && window.Auth.clear) {
+      window.Auth.clear();
+    } else {
+      ['je_session','je_active_farm_id','jordans_eye_auth','token','access_token','auth_token','user','je_user','je_profile','je_farms'].forEach(function(k) {
+        try { localStorage.removeItem(k); } catch (_) {}
+        try { sessionStorage.removeItem(k); } catch (_) {}
+      });
+    }
+  } catch (e) {
+    console.warn('Auth clear notice:', e);
+  }
+});
+</script>
+</body>
+</html>
+

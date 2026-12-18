@@ -1,0 +1,49 @@
+name: jordans_eye_mobile
+description: Jordan's Eye (عين الأردن) - Environmental Monitoring, Earth Observation & Field-First Precision Agritech Mobile App
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  provider: ^6.1.2
+  http: ^1.2.1
+  google_fonts: ^6.2.1
+  shared_preferences: ^2.3.2
+  flutter_map: ^7.0.2
+  latlong2: ^0.9.1
+  image_picker: ^1.1.2
+  flutter_local_notifications: ^17.2.2
+  path_provider: ^2.1.4
+  open_filex: ^4.5.0
+  share_plus: ^10.0.2
+  intl: 0.20.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+  flutter_launcher_icons: ^0.14.3
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: "assets/images/app_icon_full.png"
+  adaptive_icon_background: "#F3F7F5"
+  adaptive_icon_foreground: "assets/images/app_icon_foreground.png"
+  web:
+    generate: true
+    image_path: "assets/images/app_icon_full.png"
+    background_color: "#F3F7F5"
+    theme_color: "#10A37F"
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/earth/ColorMap.jpg
+    - assets/images/logo.png

@@ -1,0 +1,495 @@
+/* ==============================================================================
+   Jordan's Eye (عين الأردن) - Enterprise Theme & Design System (theme.css)
+   UNEP / FAO Environmental Aesthetics + OpenAI & GitHub Developer Polish
+   Strictly High-Contrast, Visible Typography & Guaranteed 3D Earth Globe
+   ============================================================================== */
+
+:root,
+[data-theme="dark"] {
+  --bg-app: #07110E;
+  --bg-sidebar: #0B1915;
+  --bg-surface: #0E201B;
+  --bg-surface-frosted: rgba(10, 22, 17, 0.78);
+  --topbar-bg: rgba(7, 17, 14, 0.86);
+  --footer-bg: rgba(7, 17, 14, 0.94);
+
+  /* High-Contrast Crisp Typography (WCAG AA >= 4.5:1) */
+  --text-primary: #F8FAFC;
+  --text-secondary: #CBD5E1;
+  --text-muted: #94A3B8;
+  --text-inverse: #07110E;
+
+  /* Institutional Brand Accents */
+  --brand-emerald: #10B981;
+  --brand-emerald-light: #34D399;
+  --brand-emerald-hover: #059669;
+  --un-cyan: #0284C7;
+  --un-cyan-light: #38BDF8;
+  --un-cyan-tint: rgba(2, 132, 199, 0.16);
+
+  /* Structural Borders */
+  --border-structural: rgba(255, 255, 255, 0.14);
+  --border-hairline: rgba(255, 255, 255, 0.09);
+  --border-active: #10B981;
+
+  /* Input & Secondary Surface */
+  --input-bg: rgba(255, 255, 255, 0.07);
+  --input-border: rgba(255, 255, 255, 0.18);
+  --btn-secondary-bg: rgba(255, 255, 255, 0.08);
+  --btn-secondary-hover: rgba(255, 255, 255, 0.14);
+
+  /* Radii & Elevation */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
+  --radius-pill: 9999px;
+  --shadow-glass: 0 24px 48px rgba(0, 0, 0, 0.4);
+
+  /* Fonts */
+  --font-sans: 'IBM Plex Sans Arabic', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', 'Roboto Mono', Menlo, Consolas, monospace;
+}
+
+[data-theme="light"] {
+  --bg-app: #F4F9F6;
+  --bg-sidebar: #EAF3EE;
+  --bg-surface: #FFFFFF;
+  --bg-surface-frosted: rgba(255, 255, 255, 0.88);
+  --topbar-bg: rgba(255, 255, 255, 0.90);
+  --footer-bg: rgba(236, 245, 240, 0.96);
+
+  /* High-Contrast Crisp Typography for Light Theme (WCAG AA >= 4.5:1) */
+  --text-primary: #072418;
+  --text-secondary: #1E4635;
+  --text-muted: #355E4B;
+  --text-inverse: #FFFFFF;
+
+  --brand-emerald: #0B6E46;
+  --brand-emerald-light: #0B6E46;
+  --brand-emerald-hover: #085435;
+  --un-cyan: #0369A1;
+  --un-cyan-light: #0369A1;
+  --un-cyan-tint: rgba(3, 105, 161, 0.12);
+
+  --border-structural: rgba(11, 110, 70, 0.18);
+  --border-hairline: rgba(11, 110, 70, 0.12);
+  --border-active: #0B6E46;
+
+  --input-bg: rgba(255, 255, 255, 0.92);
+  --input-border: rgba(11, 110, 70, 0.25);
+  --btn-secondary-bg: rgba(11, 110, 70, 0.08);
+  --btn-secondary-hover: rgba(11, 110, 70, 0.15);
+
+  --shadow-glass: 0 18px 40px rgba(7, 36, 24, 0.1);
+}
+
+/* Base Reset & Core Typography */
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  width: 100%;
+  background: var(--bg-app);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Guaranteed High-Contrast Headings */
+h1, h2, h3, h4, h5, h6 {
+  color: var(--text-primary);
+  letter-spacing: -0.015em;
+  font-weight: 700;
+  margin-top: 0;
+}
+
+p, span, div, label {
+  color: inherit;
+}
+
+a {
+  color: var(--un-cyan-light);
+  text-decoration: none;
+  transition: color 150ms ease;
+}
+a:hover {
+  color: var(--brand-emerald-light);
+}
+
+/* Jordanian Agricultural Lands & Terrain Backdrop (Full-Bleed Fixed Layer) */
+.botanical-ambient-bg,
+.jordan-terrain-bg {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+.botanical-ambient-bg img,
+.jordan-terrain-bg img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  opacity: 0.58;
+  filter: saturate(1.14) contrast(1.06);
+  transform: scale(1.02);
+}
+.botanical-ambient-bg::after,
+.jordan-terrain-bg::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(8, 22, 16, 0.72) 0%, rgba(8, 22, 16, 0.76) 50%, rgba(8, 22, 16, 0.82) 100%);
+}
+[data-theme="light"] .botanical-ambient-bg img,
+[data-theme="light"] .jordan-terrain-bg img {
+  opacity: 0.72;
+  filter: saturate(1.12) contrast(1.04) brightness(1.02);
+}
+[data-theme="light"] .botanical-ambient-bg::after,
+[data-theme="light"] .jordan-terrain-bg::after {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.72) 0%, rgba(244, 250, 246, 0.78) 100%);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+/* Enterprise Frosted Glass Cards */
+.frosted-card, .glass-panel, .editorial-card, .feature-card, .basin-card {
+  background: var(--bg-surface-frosted) !important;
+  backdrop-filter: blur(20px) !important;
+  -webkit-backdrop-filter: blur(20px) !important;
+  border: 1px solid var(--border-structural) !important;
+  border-radius: var(--radius-lg) !important;
+  box-shadow: var(--shadow-glass) !important;
+  position: relative;
+  overflow: hidden;
+}
+
+/* Modern Theme-Aware Form Inputs */
+input[type="text"],
+input[type="email"],
+input[type="tel"],
+input[type="password"],
+input[type="search"],
+select,
+textarea {
+  width: 100%;
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  color: var(--text-primary) !important;
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  font-size: 0.92rem;
+  font-family: inherit;
+  transition: all 160ms ease;
+  box-sizing: border-box;
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+  border-color: var(--brand-emerald) !important;
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.25) !important;
+}
+
+select option {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+/* Modern Buttons (OpenAI & GitHub Polish - Zero Sound) */
+.btn-cta-primary,
+.btn-submit-login,
+.btn-submit-reg,
+button.primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: linear-gradient(135deg, #10B981, #059669);
+  color: #07110E !important;
+  font-weight: 700;
+  font-size: 0.95rem;
+  border-radius: var(--radius-md);
+  border: none;
+  padding: 12px 24px;
+  cursor: pointer;
+  text-decoration: none;
+  box-shadow: 0 4px 16px rgba(16, 185, 129, 0.25);
+  transition: transform 180ms ease, box-shadow 180ms ease, filter 180ms ease;
+  user-select: none;
+}
+
+.btn-cta-primary:hover,
+.btn-submit-login:hover,
+.btn-submit-reg:hover,
+button.primary:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 22px rgba(16, 185, 129, 0.38);
+  filter: brightness(1.08);
+  color: #07110E !important;
+}
+
+.btn-cta-primary:active,
+.btn-submit-login:active,
+.btn-submit-reg:active,
+button.primary:active {
+  transform: translateY(1px);
+}
+
+.btn-cta-secondary,
+.btn-back-universal,
+button.ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: var(--btn-secondary-bg);
+  border: 1px solid var(--border-structural);
+  color: var(--text-primary) !important;
+  border-radius: var(--radius-md);
+  padding: 11px 20px;
+  font-weight: 600;
+  font-size: 0.9rem;
+  text-decoration: none;
+  cursor: pointer;
+  transition: all 180ms ease;
+  user-select: none;
+}
+
+.btn-cta-secondary:hover,
+.btn-back-universal:hover,
+button.ghost:hover {
+  background: var(--btn-secondary-hover);
+  border-color: var(--un-cyan-light);
+  color: var(--text-primary) !important;
+  transform: translateY(-1px);
+}
+
+/* Institutional Status & Badges */
+.badge-un-cyan {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  font-family: var(--font-mono);
+  color: var(--un-cyan-light);
+  background: var(--un-cyan-tint);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  padding: 4px 12px;
+  border-radius: var(--radius-pill);
+  letter-spacing: 0.03em;
+}
+
+.badge-botanical-emerald {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  font-family: var(--font-mono);
+  color: var(--brand-emerald-light);
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  padding: 4px 12px;
+  border-radius: var(--radius-pill);
+  letter-spacing: 0.03em;
+}
+
+/* Geometric Status Dots (Strictly Zero Emojis) */
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.status-dot-optimal { background: #10B981; box-shadow: 0 0 6px rgba(16, 185, 129, 0.5); }
+.status-dot-cyan { background: #38BDF8; box-shadow: 0 0 6px rgba(56, 189, 248, 0.5); }
+.status-dot-warning { background: #EA580C; box-shadow: 0 0 6px rgba(234, 88, 12, 0.5); }
+.status-dot-critical { background: #DC2626; box-shadow: 0 0 6px rgba(220, 38, 38, 0.5); }
+
+/* Framed Botanical Photographs */
+.botanical-frame {
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  object-fit: cover;
+  display: block;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
+  transition: transform 180ms ease, border-color 180ms ease;
+}
+.botanical-frame:hover {
+  border-color: rgba(16, 185, 129, 0.45);
+  transform: scale(1.015);
+}
+
+/* 3D Globe Container (Floating Naturally in Space) */
+#globe-canvas,
+#globe-container,
+#auth-globe-mount,
+#register-globe-mount,
+.hero-globe-canvas-mount,
+.auth-globe-mount-box {
+  width: 100%;
+  height: 100%;
+  min-height: 460px;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent !important;
+  border: none !important;
+  filter: drop-shadow(0 0 18px rgba(16, 185, 129, 0.18)) drop-shadow(0 0 34px rgba(56, 189, 248, 0.10));
+}
+
+/* Top Navigation Bar */
+.landing-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  height: 64px;
+  background: var(--topbar-bg);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-bottom: 1px solid var(--border-structural);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 36px;
+}
+
+.landing-nav-link {
+  color: var(--text-secondary) !important;
+  font-weight: 500;
+  font-size: 0.92rem;
+  transition: color 140ms ease;
+}
+.landing-nav-link:hover {
+  color: var(--brand-emerald-light) !important;
+}
+
+/* Prediction Media & Live Telemetry Preview Cards */
+.prediction-media-wrap {
+  width: 100%;
+  height: 176px;
+  border-radius: 12px;
+  border: 1px solid var(--border-structural);
+  overflow: hidden;
+  margin-bottom: 14px;
+  position: relative;
+  background: rgba(7, 17, 14, 0.9);
+  display: flex;
+  flex-direction: column;
+}
+[data-theme="light"] .prediction-media-wrap {
+  background: #0B1F17;
+}
+.prediction-media-wrap img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.telemetry-preview-card {
+  width: 100%;
+  height: 100%;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  color: #F8FAFC;
+  font-family: var(--font-sans);
+  background: linear-gradient(145deg, #071912 0%, #0C261C 60%, #071410 100%);
+}
+.telemetry-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.72rem;
+  font-family: var(--font-mono);
+  color: #94A3B8;
+}
+.telemetry-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  background: rgba(16, 185, 129, 0.18);
+  color: #34D399;
+  border: 1px solid rgba(52, 211, 153, 0.35);
+}
+.telemetry-pill.warn {
+  background: rgba(234, 88, 12, 0.2);
+  color: #FB923C;
+  border-color: rgba(251, 146, 60, 0.4);
+}
+.telemetry-pill.cyan {
+  background: rgba(2, 132, 199, 0.2);
+  color: #38BDF8;
+  border-color: rgba(56, 189, 248, 0.4);
+}
+.pixel-grid-4x4 {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 4px;
+  margin: 8px 0;
+}
+.pixel-cell {
+  height: 18px;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.pixel-cell.optimal { background: #10B981; }
+.pixel-cell.mild { background: #EAB308; }
+.pixel-cell.moderate { background: #EA580C; }
+.pixel-cell.severe { background: #DC2626; }
+.telemetry-kv-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+.telemetry-kv {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 6px;
+  padding: 5px 7px;
+}
+.telemetry-kv .k {
+  font-size: 0.64rem;
+  color: #94A3B8;
+  font-family: var(--font-mono);
+}
+.telemetry-kv .v {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #F8FAFC;
+  font-family: var(--font-mono);
+}
+.gradcam-preview-bar {
+  height: 44px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: linear-gradient(90deg, rgba(16, 185, 129, 0.35) 0%, rgba(234, 179, 8, 0.55) 48%, rgba(220, 38, 38, 0.8) 78%, rgba(16, 185, 129, 0.35) 100%);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 12px;
+  font-size: 0.72rem;
+  font-family: var(--font-mono);
+  color: #FFFFFF;
+}
+

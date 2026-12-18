@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' https://unpkg.com; style-src 'self' 'unsafe-inline' https://unpkg.com https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://* http://* unpkg.com; connect-src 'self' http://127.0.0.1:8000 http://localhost:8000 https://unpkg.com; media-src 'self' blob:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<script>try{var t=localStorage.getItem('je_theme')||localStorage.getItem('theme')||'light';if(t!=='dark'&&t!=='light')t='light';document.documentElement.setAttribute('data-theme',t);document.documentElement.dataset.theme=t;}catch(e){}</script>
+<title>Jordan's Eye | Create Account</title>
+<link rel="icon" type="image/png" href="/assets/logo.png">
+<link rel="apple-touch-icon" href="/assets/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Inter:wght@400;500;600;700;800&display=swap">
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/base.css">
+<link rel="stylesheet" href="css/openai_green.css">
+<link rel="stylesheet" href="css/theme.css">
+<!-- Interactive 3D Textured Earth Globe (Globe.gl) -->
+<script src="vendor/globe/globe.gl.min.js"></script>
+<script src="js/globe_helper.js"></script>
+<script src="js/globe_widget.js"></script>
+<script src="js/i18n.js"></script>
+<script src="js/api.js"></script>
+<script src="js/auth.js"></script>
+<script src="js/tooltips.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/botanical_leaves.js" defer></script>
+<style>
+.auth-split-layout {
+  display: grid;
+  grid-template-columns: 55fr 45fr;
+  min-height: 100vh;
+  width: 100vw;
+  background: var(--bg-app);
+  position: relative;
+  overflow: hidden;
+}
+.auth-globe-pane {
+  position: relative;
+  overflow: hidden;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 32px 40px;
+  border-inline-end: 1px solid rgba(16, 163, 127, 0.22);
+  background: radial-gradient(circle at 42% 45%, rgba(16, 163, 127, 0.16) 0%, rgba(11, 19, 16, 0.96) 72%);
+  z-index: 2;
+}
+.auth-form-pane {
+  position: relative;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 36px 48px;
+  background: var(--bg-surface-frosted);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border-inline-start: 1px solid var(--border-structural);
+  color: var(--text-primary);
+  overflow-y: auto;
+  height: 100vh;
+}
+.form-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+.reg-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 14px;
+}
+.reg-field label {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.value-prop-card {
+  background: rgba(13, 24, 20, 0.65);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: var(--radius-md);
+  padding: 10px 14px;
+  margin-top: 8px;
+  backdrop-filter: blur(12px);
+}
+.value-prop-card h4 {
+  margin: 0 0 4px 0;
+  font-size: 0.86rem;
+  color: #34D399;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.value-prop-card p {
+  margin: 0;
+  font-size: 0.78rem;
+  color: #CBD5E1;
+  line-height: 1.45;
+}
+@media (max-width: 960px) {
+  .auth-split-layout { grid-template-columns: 1fr; height: auto; }
+  .auth-globe-pane { height: 380px; padding: 20px; }
+  .value-prop-card { display: none; }
+  .auth-form-pane { height: auto; padding: 30px 20px; }
+  .form-grid-2 { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body data-title="reg_page_title">
+
+<div class="auth-split-layout">
+  <!-- PANE 1 (55%): 3D TEXTURED EARTH GLOBE (GLOBE.GL) + DAYLIGHT BOTANICAL BACKDROP -->
+  <aside class="auth-globe-pane je-daylight-globe-pane">
+    <div style="display:flex;align-items:center;justify-content:space-between;z-index:3;position:relative;">
+      <a href="index.html" style="display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--text-primary);">
+        <img src="/assets/logo.png" alt="عين الأردن - Jordan's Eye" class="je-brand-logo">
+        <strong style="font-size:1.1rem;color:var(--text-primary);" data-i18n="app_name">عين الأردن</strong>
+      </a>
+      <span class="badge-un-cyan">
+        <span class="status-dot status-dot-cyan"></span>
+        UNEP &amp; FAO STANDARDS
+      </span>
+    </div>
+
+    <div id="register-globe-mount" style="flex:1;width:100%;height:100%;min-height:360px;position:relative;z-index:2;"></div>
+
+    <div style="z-index:3;position:relative;">
+      <div class="value-prop-card">
+        <h4><span data-i18n="reg_vp_farmer_title">للمزارعين وأصحاب الحيازات (Farmer)</span></h4>
+        <p data-i18n="reg_vp_farmer_desc">رصد مبكر لإجهاد الجفاف بدقة 10م × 10م، واحتساب دقيق لحصة الري التعويضي بالمتر المكعب للدونم عبر الأقمار الصناعية.</p>
+      </div>
+
+      <div class="value-prop-card">
+        <h4><span data-i18n="reg_vp_agro_title">للمهندسين الزراعيين والمرشدين (Agronomist)</span></h4>
+        <p data-i18n="reg_vp_agro_desc">تشخيص أمراض الأوراق بكاميرا الهاتف وتفسير حراري (Grad-CAM) واستشارات زراعية فورية مع Qwen RAG المحلي.</p>
+      </div>
+
+      <div class="value-prop-card">
+        <h4><span data-i18n="reg_vp_res_title">للباحثين والمؤسسات الوطنية (Researcher)</span></h4>
+        <p data-i18n="reg_vp_res_desc">تحليل وطني شامل عبر كافة محافظات المملكة والأنظمة البيئية، ومؤشرات نباتية ومناخية، وتصدير كامل للبيانات العلمية.</p>
+      </div>
+    </div>
+  </aside>
+
+  <!-- PANE 2 (45%): FROSTED GLASS REGISTRATION FORM -->
+  <main class="auth-form-pane">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;">
+      <button type="button" class="btn-back-universal" onclick="handleBack()">
+        <svg viewBox="0 0 24 24" style="width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2.5;"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
+        <span data-i18n="back">رجوع</span>
+      </button>
+
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <span style="font-size:0.86rem;color:var(--text-secondary);" data-i18n="reg_have_account">لديك حساب بالفعل؟</span>
+        <a href="login.html" class="btn-back-universal" style="color:var(--brand-emerald);border-color:var(--brand-emerald);" data-i18n="nav_login">تسجيل الدخول</a>
+        <button type="button" class="je-icon-toggle-btn" data-je-translate-icon onclick="window.I18N && I18N.toggle()" aria-label="تبديل اللغة / Switch Language" title="تبديل اللغة / Switch Language">
+          <svg viewBox="0 0 24 24" aria-hidden="true" style="width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0;"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg>
+        </button>
+        <button type="button" class="je-icon-toggle-btn" data-je-theme-icon onclick="window.I18N && I18N.toggleTheme()" aria-label="تبديل المظهر / Toggle Theme" title="تبديل المظهر / Toggle Theme">
+          <svg viewBox="0 0 24 24" aria-hidden="true" style="width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0;"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div style="max-width:500px;width:100%;margin:auto;">
+      <div style="margin-bottom:20px;">
+        <h1 style="margin:0 0 8px 0;font-size:1.5rem;font-weight:800;color:var(--text-primary);" data-i18n="reg_heading">إنشاء حساب جديد</h1>
+        <p style="margin:0;font-size:0.88rem;color:var(--text-secondary);" data-i18n="reg_subheading">انضم لمنظومة عين الأردن للاستشعار الفضائي البيئي والزراعة الذكية</p>
+      </div>
+
+      <form id="register-form" autocomplete="off">
+        <div class="reg-field">
+          <label for="reg-name" data-i18n="reg_name_label">الاسم الكامل / اسم المستخدم *</label>
+          <div class="je-input-icon-wrap">
+            <span class="je-input-prefix-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-3.8 3.6-6 8-6s8 2.2 8 6"/></svg>
+            </span>
+            <input id="reg-name" type="text" required maxlength="100" data-i18n-placeholder="reg_name_ph" placeholder="مثال: م. أحمد الخالد أو مزرعة النور">
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="reg-field">
+            <label for="reg-phone" data-i18n="reg_phone_label">رقم الهاتف الأردني (اختياري)</label>
+            <div class="je-input-icon-wrap">
+              <span class="je-input-prefix-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6A19.79 19.79 0 0 1 2.12 4.18 2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.12.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.58 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+              </span>
+              <input id="reg-phone" type="tel" pattern="\+?[0-9 ()\-]{7,20}" maxlength="20" dir="ltr" data-i18n-placeholder="reg_phone_ph" placeholder="0791234567 أو +962791234567">
+            </div>
+          </div>
+
+          <div class="reg-field">
+            <label for="reg-email" data-i18n="reg_email_label">البريد الإلكتروني *</label>
+            <input id="reg-email" type="email" required maxlength="120" dir="ltr" placeholder="user@domain.jo">
+          </div>
+        </div>
+
+        <div class="reg-field">
+          <label for="reg-pass" data-i18n="reg_pass_label">كلمة المرور (6 خانات على الأقل) *</label>
+          <div class="je-input-icon-wrap has-suffix">
+            <span class="je-input-prefix-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+            </span>
+            <input id="reg-pass" type="password" required minlength="6" maxlength="100" placeholder="••••••••">
+            <button type="button" class="je-input-suffix-btn" onclick="togglePasswordVisibility('reg-pass', this)" aria-label="Show password" data-i18n-title="show_password">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="reg-field">
+            <label for="reg-role" data-i18n="reg_role_label">نوع الحساب / الدور *</label>
+            <select id="reg-role" required>
+              <option value="farmer" data-i18n="role_farmer">مزارع</option>
+              <option value="agronomist" data-i18n="role_agronomist">مهندس زراعي</option>
+              <option value="researcher" data-i18n="role_researcher">باحث</option>
+            </select>
+          </div>
+
+          <div class="reg-field">
+            <label for="reg-region" data-i18n="reg_region_label">اسم المنطقة / الحوض الزراعي *</label>
+            <div class="je-input-icon-wrap">
+              <span class="je-input-prefix-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-6-5.3-6-10a6 6 0 1 1 12 0c0 4.7-6 10-6 10z"/><circle cx="12" cy="11" r="2.2"/></svg>
+              </span>
+              <input id="reg-region" type="text" required maxlength="120" data-i18n-placeholder="reg_region_ph" placeholder="مثال: دير علا، غور الصافي، الأغوار، الرمثا، المفرق...">
+            </div>
+          </div>
+        </div>
+
+        <div id="reg-company-wrap" class="reg-field" style="display:none;">
+          <label for="reg-company" data-i18n="company_name_label">اسم الشركة أو المكتب الزراعي *</label>
+          <input id="reg-company" type="text" maxlength="160" placeholder="مثال: شركة البلقاء للاستشارات الزراعية">
+        </div>
+
+        <div id="reg-error-msg" style="display:none;color:#DC2626;font-size:0.84rem;margin-bottom:14px;padding:10px;background:rgba(220,38,38,0.12);border-radius:10px;border:1px solid rgba(220,38,38,0.28);"></div>
+
+        <button type="submit" id="btn-submit-reg" class="btn-submit-reg" data-i18n="reg_submit_btn">إنشاء الحساب والانضمام للمنظومة</button>
+      </form>
+
+      <div style="margin-top:16px;text-align:center;font-size:0.8rem;color:var(--text-muted);" data-i18n="reg_terms_note">
+        بالتسجيل، أنت توافق على معايير حوكمة البيانات المفتوحة والسيادة الوطنية الرقمية لعين الأردن.
+      </div>
+    </div>
+
+    <div style="text-align:center;font-size:0.78rem;color:var(--text-muted);margin-top:16px;" data-i18n="login_footer_note">
+      Jordan's Eye © 2026 • متوافق مع معايير MoDEE (gws_2019-modee-v16_0) و FAO و UNEP
+    </div>
+  </main>
+</div>
+
+<script>
+function handleBack() {
+  if (window.history.length > 1 && document.referrer && document.referrer.indexOf(window.location.host) !== -1) {
+    window.history.back();
+  } else {
+    window.location.href = 'index.html';
+  }
+}
+
+function togglePasswordVisibility(inputId, btn) {
+  var inp = document.getElementById(inputId);
+  if (!inp || !btn) return;
+  var show = inp.type === 'password';
+  inp.type = show ? 'text' : 'password';
+  if (window.JEIcons && window.JEIcons.svgLine && window.JEIcons.paths) {
+    btn.innerHTML = window.JEIcons.svgLine(show ? window.JEIcons.paths.eyeOff : window.JEIcons.paths.eye, 17);
+  }
+  var labelKey = show ? 'hide_password' : 'show_password';
+  var labelText = window.I18N ? window.I18N.t(labelKey) : (show ? 'Hide password' : 'Show password');
+  btn.setAttribute('aria-label', labelText);
+  btn.setAttribute('title', labelText);
+}
+
+document.addEventListener('DOMContentLoaded', function() {
+  if (window.I18N) {
+    I18N.apply();
+    if (I18N.syncThemeUI) I18N.syncThemeUI();
+  }
+  if (window.Auth && window.Auth.get && window.API && window.API.get) {
+    var existingSess = window.Auth.get();
+    if (existingSess && existingSess.token && window.Auth.HOME && window.Auth.HOME[existingSess.role]) {
+      window.API.get(window.API.EP.auth_me).then(function(res) {
+        if (res && res.user && window.Auth.HOME[res.user.role]) {
+          window.Auth.set(Object.assign({}, existingSess, res.user, { token: existingSess.token }));
+          window.location.replace(window.Auth.HOME[res.user.role]);
+        }
+      }).catch(function(err) {
+        if (err && (err.status === 401 || err.status === 403 || err.status === 404) && window.Auth.clear) {
+          window.Auth.clear();
+        }
+      });
+    } else if (existingSess && window.Auth.clear) {
+      window.Auth.clear();
+    }
+  }
+  if (window.JordanGlobe && window.JordanGlobe.mount) {
+    window.JordanGlobe.mount('#register-globe-mount', {
+      lat: 31.95,
+      lng: 35.91,
+      altitude: 1.75,
+      enableZoom: false,
+      autoRotateSpeed: 0.48
+    });
+  }
+});
+
+document.getElementById('reg-role').addEventListener('change', function() {
+  const wrap = document.getElementById('reg-company-wrap');
+  const compIn = document.getElementById('reg-company');
+  const isAgro = this.value === 'agronomist';
+  if (wrap) wrap.style.display = isAgro ? 'flex' : 'none';
+  if (compIn) compIn.required = isAgro;
+});
+
+document.getElementById('register-form').addEventListener('submit', async function(e) {
+  e.preventDefault();
+  const name = document.getElementById('reg-name').value.trim();
+  const phone = document.getElementById('reg-phone').value.trim();
+  const email = document.getElementById('reg-email').value.trim();
+  const pass = document.getElementById('reg-pass').value;
+  const role = document.getElementById('reg-role').value;
+  const region = document.getElementById('reg-region').value.trim();
+  const companyName = document.getElementById('reg-company') ? document.getElementById('reg-company').value.trim() : '';
+
+  const btn = document.getElementById('btn-submit-reg');
+  const errBox = document.getElementById('reg-error-msg');
+
+  if (!name || !pass || !role || !region) return;
+
+  btn.disabled = true;
+  errBox.style.display = 'none';
+
+  try {
+    await Auth.register({
+      full_name: name,
+      phone_number: phone,
+      email: email,
+      password: pass,
+      role: role,
+      assigned_region: region,
+      company_name: role === 'agronomist' ? (companyName || null) : null
+    });
+  } catch (err) {
+    btn.disabled = false;
+    errBox.textContent = err.detail || err.message || I18N.t('error');
+    errBox.style.display = 'block';
+  }
+});
+</script>
+</body>
+</html>

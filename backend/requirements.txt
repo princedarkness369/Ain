@@ -1,0 +1,56 @@
+# ==============================================================================
+# Jordan's Eye (عين الأردن) - Backend Dependencies
+# 100% Local Multi-Modal ML + Satellite Drought + Agronomic RAG System
+# ==============================================================================
+
+# Web API & Server Framework
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+pydantic>=2.8.0
+python-multipart>=0.0.9
+
+# Local Ollama & Agent Orchestration (No External APIs)
+langchain>=0.2.14
+langchain-core>=0.2.35
+langchain-community>=0.2.12
+langchain-ollama>=0.1.0
+ollama>=0.3.0
+
+# Vector Database & Local Text Embeddings (BAAI/bge-m3)
+chromadb>=0.5.5
+sentence-transformers>=3.0.0
+transformers>=4.44.0
+huggingface-hub>=0.24.0
+
+# Document & Multimodal Parsing
+PyMuPDF>=1.24.0
+python-docx>=1.1.2
+Pillow>=10.4.0
+
+# Tabular Machine Learning & Satellite Forecasting Pipeline
+numpy>=1.24.0
+pandas>=2.0.0
+scikit-learn>=1.3.0
+scipy>=1.11.0
+joblib>=1.3.0
+lightgbm>=4.0.0
+xgboost>=2.0.0
+catboost>=1.2.0
+
+# Deep Learning (Computer Vision - Plant Disease Classification)
+torch>=2.0.0
+torchvision>=0.15.0
+
+# Relational Database Layer
+SQLAlchemy>=2.0.0
+psycopg2-binary>=2.9.9
+shapely>=2.0.0
+requests>=2.31.0
+httpx>=0.27.0
+
+# Role-Aware Black-and-White PDF Report Engine
+fpdf2>=2.7.9
+arabic-reshaper>=3.0.0
+python-bidi>=0.6.0
+matplotlib>=3.8.0
+

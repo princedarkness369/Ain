@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' https://unpkg.com; style-src 'self' 'unsafe-inline' https://unpkg.com https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://* http://* unpkg.com; connect-src 'self' http://127.0.0.1:8000 http://localhost:8000 https://unpkg.com; media-src 'self' blob:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<script>try{var t=localStorage.getItem('je_theme')||localStorage.getItem('theme')||'light';if(t!=='dark'&&t!=='light')t='light';document.documentElement.setAttribute('data-theme',t);document.documentElement.dataset.theme=t;}catch(e){}</script>
+<title>Jordan's Eye | Sign In</title>
+<link rel="icon" type="image/png" href="/assets/logo.png">
+<link rel="apple-touch-icon" href="/assets/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Inter:wght@400;500;600;700;800&display=swap">
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/base.css">
+<link rel="stylesheet" href="css/openai_green.css">
+<link rel="stylesheet" href="css/theme.css">
+<!-- Interactive 3D Textured Earth Globe (Globe.gl) -->
+<script src="vendor/globe/globe.gl.min.js"></script>
+<script src="js/globe_helper.js"></script>
+<script src="js/globe_widget.js"></script>
+<script src="js/i18n.js"></script>
+<script src="js/api.js"></script>
+<script src="js/auth.js"></script>
+<script src="js/tooltips.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/botanical_leaves.js" defer></script>
+<style>
+.auth-split-layout {
+  display: grid;
+  grid-template-columns: 55fr 45fr;
+  min-height: 100vh;
+  width: 100vw;
+  background: var(--bg-app);
+  position: relative;
+  overflow: hidden;
+}
+.auth-globe-pane {
+  position: relative;
+  overflow: hidden;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 36px 44px;
+  border-inline-end: 1px solid rgba(16, 163, 127, 0.22);
+  background: radial-gradient(circle at 42% 45%, rgba(16, 163, 127, 0.16) 0%, rgba(11, 19, 16, 0.96) 72%);
+  z-index: 2;
+}
+.auth-form-pane {
+  position: relative;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 40px 52px;
+  background: var(--bg-surface-frosted);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border-inline-start: 1px solid var(--border-structural);
+  color: var(--text-primary);
+  overflow-y: auto;
+  height: 100vh;
+}
+.auth-form-card {
+  position: relative;
+  z-index: 6;
+  max-width: 440px;
+  width: 100%;
+  margin: auto;
+}
+.field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 18px;
+}
+.field-group label {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.auth-telemetry-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 14px;
+}
+.auth-telemetry-card {
+  background: rgba(13, 24, 20, 0.65);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: var(--radius-md);
+  padding: 10px 14px;
+  backdrop-filter: blur(12px);
+}
+.auth-telemetry-card-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #94A3B8;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.auth-telemetry-card-val {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: #F8FAFC;
+  margin-top: 2px;
+  font-family: var(--font-mono);
+}
+@media (max-width: 960px) {
+  .auth-split-layout { grid-template-columns: 1fr; height: auto; }
+  .auth-globe-pane { height: 400px; padding: 24px; }
+  .auth-telemetry-grid { display: none; }
+  .auth-form-pane { height: auto; padding: 36px 24px; }
+}
+</style>
+</head>
+<body data-title="login_page_title">
+
+<div class="auth-split-layout">
+  <!-- PANE 1 (55%): 3D TEXTURED EARTH GLOBE (GLOBE.GL) WITH BRIGHT DAYLIGHT BOTANICAL BACKDROP -->
+  <aside class="auth-globe-pane je-daylight-globe-pane">
+    <div style="display:flex;align-items:center;justify-content:space-between;z-index:3;position:relative;">
+      <a href="index.html" style="display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--text-primary);">
+        <img src="/assets/logo.png" alt="عين الأردن - Jordan's Eye" class="je-brand-logo">
+        <strong style="font-size:1.1rem;letter-spacing:-0.01em;color:var(--text-primary);" data-i18n="app_name">عين الأردن</strong>
+      </a>
+      <span class="badge-un-cyan">
+        <span class="status-dot status-dot-cyan"></span>
+        UNEP &amp; FAO TELEMETRY
+      </span>
+    </div>
+
+    <div id="auth-globe-mount" style="flex:1;width:100%;height:100%;min-height:460px;position:relative;z-index:2;"></div>
+
+    <div style="z-index:3;position:relative;">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;font-size:0.78rem;color:var(--text-secondary);">
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+          <span data-i18n="eco_1_title">البيئات الصحراوية والبادية</span>
+          <span data-i18n="eco_2_title">السهول الزراعية البعلية</span>
+          <span data-i18n="eco_3_title">المرتفعات الجبلية</span>
+          <span data-i18n="eco_4_title">الأغوار</span>
+        </div>
+        <span style="font-family:var(--font-mono);color:#10A37F;font-weight:700;" dir="ltr">WGS84 • 10m SENTINEL-2</span>
+      </div>
+
+      <div class="auth-telemetry-grid">
+        <div class="auth-telemetry-card">
+          <div class="auth-telemetry-card-label" data-i18n="cov_stat_1_n">جميع المحافظات</div>
+          <div class="auth-telemetry-card-val" data-i18n="cov_stat_1_l">معايرة وطنية متكاملة</div>
+        </div>
+        <div class="auth-telemetry-card">
+          <div class="auth-telemetry-card-label" data-i18n="cov_stat_2_n">4 أنظمة بيئية</div>
+          <div class="auth-telemetry-card-val" data-i18n="cov_stat_2_l">تنوع مناخي وتربوي شامل</div>
+        </div>
+        <div class="auth-telemetry-card">
+          <div class="auth-telemetry-card-label" data-i18n="cov_stat_3_l">دقة رصد فضائي</div>
+          <div class="auth-telemetry-card-val" dir="ltr">10m × 10m Live</div>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- PANE 2 (45%): FROSTED GLASS AUTHENTICATION PORTAL -->
+  <main class="auth-form-pane">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:20px;">
+      <button type="button" class="btn-back-universal" onclick="handleBack()">
+        <svg viewBox="0 0 24 24" style="width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2.5;"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
+        <span data-i18n="back">رجوع</span>
+      </button>
+
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <a href="metrics-guide.html" class="landing-nav-link" style="font-size:0.84rem;color:var(--brand-emerald) !important;" data-i18n="nav_metrics_guide">دليل المقاييس والوحدات</a>
+        <button type="button" class="je-icon-toggle-btn" data-je-translate-icon onclick="window.I18N && I18N.toggle()" aria-label="تبديل اللغة / Switch Language" title="تبديل اللغة / Switch Language">
+          <svg viewBox="0 0 24 24" aria-hidden="true" style="width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0;"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg>
+        </button>
+        <button type="button" class="je-icon-toggle-btn" data-je-theme-icon onclick="window.I18N && I18N.toggleTheme()" aria-label="تبديل المظهر / Toggle Theme" title="تبديل المظهر / Toggle Theme">
+          <svg viewBox="0 0 24 24" aria-hidden="true" style="width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0;"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="auth-form-card">
+      <div style="margin-bottom:28px;text-align:start;">
+        <img src="/assets/logo.png" alt="عين الأردن - Jordan's Eye" class="je-brand-logo" style="margin-bottom:12px;">
+        <h1 style="font-size:1.6rem;font-weight:800;color:var(--text-primary);margin:0 0 8px 0;" data-i18n="login_heading">تسجيل الدخول إلى المنظومة</h1>
+        <p style="font-size:0.9rem;color:var(--text-secondary);margin:0;line-height:1.5;" data-i18n="login_subheading">منظومة الاستشعار الفضائي البيئية والإنذار المبكر للجفاف للأحواض الأردنية</p>
+      </div>
+
+      <form id="login-form" autocomplete="on">
+        <div class="field-group">
+          <label for="input-identifier" data-i18n="login_ident_label">اسم المستخدم أو البريد الإلكتروني *</label>
+          <div class="je-input-icon-wrap">
+            <span class="je-input-prefix-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-3.8 3.6-6 8-6s8 2.2 8 6"/></svg>
+            </span>
+            <input id="input-identifier" type="text" required autocomplete="username" data-i18n-placeholder="login_ident_ph" placeholder="ahmad أو user@jordanseye.jo">
+          </div>
+        </div>
+
+        <div class="field-group">
+          <label for="input-password" data-i18n="login_pass_label">كلمة المرور *</label>
+          <div class="je-input-icon-wrap has-suffix">
+            <span class="je-input-prefix-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+            </span>
+            <input id="input-password" type="password" required autocomplete="current-password" placeholder="••••••••">
+            <button type="button" class="je-input-suffix-btn" onclick="togglePasswordVisibility('input-password', this)" aria-label="Show password" data-i18n-title="show_password">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div id="login-error-msg" style="display:none;color:#DC2626;font-size:0.84rem;margin-bottom:14px;padding:10px;background:rgba(220,38,38,0.12);border-radius:10px;border:1px solid rgba(220,38,38,0.28);"></div>
+
+        <button type="submit" id="btn-submit" class="btn-submit-login" data-i18n="login_submit_btn">تسجيل الدخول إلى لوحة التحكم</button>
+      </form>
+
+      <div style="margin-top:28px;text-align:center;font-size:0.88rem;color:var(--text-secondary);border-top:1px solid var(--border-structural);padding-top:20px;">
+        <span data-i18n="login_no_account">ليس لديك حساب بعد؟</span>
+        <a href="register.html" style="color:var(--brand-emerald);font-weight:700;text-decoration:none;margin-inline-start:6px;" data-i18n="login_create_link">إنشاء حساب جديد</a>
+      </div>
+    </div>
+
+    <div style="text-align:center;font-size:0.78rem;color:var(--text-muted);margin-top:20px;" data-i18n="login_footer_note">
+      معايير الحكومة الإلكترونية الأردنية (MoDEE gws_2019-modee-v16_0) • UNEP و FAO • السيادة الرقمية للأردن 2026
+    </div>
+  </main>
+</div>
+
+<script>
+function handleBack() {
+  if (window.history.length > 1 && document.referrer && document.referrer.indexOf(window.location.host) !== -1) {
+    window.history.back();
+  } else {
+    window.location.href = 'index.html';
+  }
+}
+
+function togglePasswordVisibility(inputId, btn) {
+  var inp = document.getElementById(inputId);
+  if (!inp || !btn) return;
+  var show = inp.type === 'password';
+  inp.type = show ? 'text' : 'password';
+  if (window.JEIcons && window.JEIcons.svgLine && window.JEIcons.paths) {
+    btn.innerHTML = window.JEIcons.svgLine(show ? window.JEIcons.paths.eyeOff : window.JEIcons.paths.eye, 17);
+  }
+  var labelKey = show ? 'hide_password' : 'show_password';
+  var labelText = window.I18N ? window.I18N.t(labelKey) : (show ? 'Hide password' : 'Show password');
+  btn.setAttribute('aria-label', labelText);
+  btn.setAttribute('title', labelText);
+}
+
+document.addEventListener('DOMContentLoaded', function() {
+  if (window.I18N) {
+    I18N.apply();
+    if (I18N.syncThemeUI) I18N.syncThemeUI();
+  }
+  if (window.Auth && window.Auth.get && window.API && window.API.get) {
+    var existingSess = window.Auth.get();
+    if (existingSess && existingSess.token && window.Auth.HOME && window.Auth.HOME[existingSess.role]) {
+      window.API.get(window.API.EP.auth_me).then(function(res) {
+        if (res && res.user && window.Auth.HOME[res.user.role]) {
+          window.Auth.set(Object.assign({}, existingSess, res.user, { token: existingSess.token }));
+          window.location.replace(window.Auth.HOME[res.user.role]);
+        }
+      }).catch(function(err) {
+        if (err && (err.status === 401 || err.status === 403 || err.status === 404) && window.Auth.clear) {
+          window.Auth.clear();
+        }
+      });
+    } else if (existingSess && window.Auth.clear) {
+      window.Auth.clear();
+    }
+  }
+  if (window.JordanGlobe && window.JordanGlobe.mount) {
+    window.JordanGlobe.mount('#auth-globe-mount', {
+      lat: 31.95,
+      lng: 35.91,
+      altitude: 1.75,
+      enableZoom: false,
+      autoRotateSpeed: 0.48
+    });
+  }
+});
+
+document.getElementById('login-form').addEventListener('submit', async function(e) {
+  e.preventDefault();
+  const ident = document.getElementById('input-identifier').value.trim();
+  const pass = document.getElementById('input-password').value;
+  const btn = document.getElementById('btn-submit');
+  const errBox = document.getElementById('login-error-msg');
+
+  if (!ident || !pass) return;
+
+  btn.disabled = true;
+  errBox.style.display = 'none';
+
+  try {
+    await Auth.login(ident, pass);
+  } catch (err) {
+    btn.disabled = false;
+    errBox.textContent = err.detail || err.message || I18N.t('error');
+    errBox.style.display = 'block';
+  }
+});
+</script>
+</body>
+</html>
