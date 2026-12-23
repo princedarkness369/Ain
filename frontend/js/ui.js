@@ -1322,6 +1322,9 @@ function setActiveFarm(farm, opts){
       else if(normalized.center_lat!=null&&normalized.center_lon!=null)window.appMap.flyTo([normalized.center_lat,normalized.center_lon],16);
     }catch(_){}
   }
+  if(normalized.center_lat!=null&&normalized.center_lon!=null){
+    syncMapSentinelLocation(normalized.center_lat,normalized.center_lon);
+  }
   if(!o.silent){
     window.dispatchEvent(new CustomEvent('je:farm-changed',{detail:{farm:normalized}}));
     document.dispatchEvent(new CustomEvent('je:farm-changed',{detail:{farm:normalized}}));
@@ -2615,7 +2618,7 @@ function renderV2ForecastCards(data, opts){
   const loc=data.location||{};
 
   const provBadge=h('div',{style:'display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:8px 12px;border-radius:10px;background:var(--brand-tint);border:1px solid rgba(16,163,127,0.32);margin-bottom:10px;'},
-    h('span',{class:'mono-badge emerald',dir:'ltr',style:'font-size:0.76rem;font-weight:700;'},'VERIFIED ML · drought_forecaster_v2.joblib (12 Governorates / 24 Zones)'),
+    h('span',{class:'mono-badge emerald',dir:'ltr',style:'font-size:0.76rem;font-weight:700;'},'VERIFIED ML · v5pro_causal_gee_30d_all12 (12 Governorates / 24 Zones)'),
     loc.region_key?h('span',{style:'font-size:0.78rem;color:var(--text-secondary);font-family:var(--font-mono);',dir:'ltr'},
       `${loc.region_key}${loc.region_code!=null?' (code '+loc.region_code+')':''}`
     ):null
@@ -2736,6 +2739,282 @@ function renderV2ForecastCards(data, opts){
   return h('section',{style:'margin-top:10px;'},provBadge,card5d,cardMonthly);
 }
 
+// ---- Strict Live Telemetry Unavailable Notice (Zero Mock Fallbacks) ----
+function renderTelemetryUnavailableNotice(container, reason, onRetry){
+  const host=container||document.getElementById('drought-verdict-container');
+  if(!host)return;
+  if(window._activeTabId && !isDroughtBannerAllowedForTab(window._activeTabId)){
+    host.style.display='none';
+  }else{
+    host.style.display='';
+  }
+  const isAr=I18N.lang==='ar';
+  const alertSvg=hs('svg',{viewBox:'0 0 24 24',width:'22',height:'22',fill:'none',stroke:'currentColor','stroke-width':'2','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'},
+    hs('path',{d:'m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z'}),
+    hs('path',{d:'M12 9v4'}),
+    hs('path',{d:'M12 17h.01'})
+  );
+  const retrySvg=hs('svg',{viewBox:'0 0 24 24',width:'15',height:'15',fill:'none',stroke:'currentColor','stroke-width':'2','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'},
+    hs('path',{d:'M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8'}),
+    hs('path',{d:'M3 3v5h5'})
+  );
+  const msg=String(reason||'').trim()||(isAr
+    ?'تعذر جلب قراءات القمر الصناعي الحية لهذه الإحداثيات في الوقت الحالي. لا يتم عرض أي أرقام تقديرية.'
+    :'Live satellite and meteorological telemetry could not be retrieved for these coordinates right now. No estimated fallback values are shown.');
+
+  host.replaceChildren(
+    h('section',{class:'je-unavailable-notice',role:'alert','aria-live':'polite'},
+      h('div',{class:'je-unavailable-head'},
+        h('span',{class:'je-unavailable-icon'},alertSvg),
+        h('div',{style:'flex:1;min-width:0;'},
+          h('strong',{class:'je-unavailable-title'},
+            isAr?'بيانات القمر الصناعي الحية غير متوفرة حالياً':'Live Satellite Telemetry Currently Unavailable'
+          ),
+          h('p',{class:'je-unavailable-reason'},msg)
+        ),
+        typeof onRetry==='function'
+          ? h('button',{type:'button',class:'btn primary je-retry-btn',on:{click:()=>onRetry()}},
+              retrySvg,
+              h('span',{},isAr?'إعادة المحاولة':'Retry')
+            )
+          : null
+      )
+    )
+  );
+}
+
+// ---- Dynamic HCI Risk Classification & Top-Priority Dashboard Builders ----
+function makeCleanSvgIcon(pathMarkup, size){
+  const w=size||18;
+  const wrap=document.createElement('span');
+  wrap.className='je-hci-icon';
+  const paths=window.JEIcons&&window.JEIcons.svgLine
+    ? window.JEIcons.svgLine(pathMarkup, w)
+    : '';
+  if(paths){
+    wrap.innerHTML=paths;
+  }
+  return wrap;
+}
+
+function classifyHciReadings(data, smPctNum){
+  const isAr=I18N.lang==='ar';
+  const paths=(window.JEIcons&&window.JEIcons.paths)||{};
+  const live=data.live_readings||{};
+  const mw=data.micro_weather||{};
+  const ov=data.observed_variables||{};
+  const fv=data.forecasted_variables||{};
+  const rf=data.rain_forecast||{};
+  const fm=data.forecast_monthly_vci||{};
+
+  const numOrNull=v=>(v!=null&&v!==''&&Number.isFinite(Number(v)))?Number(v):null;
+  const vci=numOrNull(live.vci??fv.VCI??fm.current_vci??ov.VCI);
+  const ndvi=numOrNull(live.ndvi??fv.NDVI??ov.NDVI);
+  const ndwi=numOrNull(live.ndwi??fv.NDWI??ov.NDWI);
+  const sm=numOrNull(live.soil_moisture_pct??smPctNum);
+  const temp=numOrNull(live.temperature_c??mw.temperature_c??ov.Temperature??fv.Temperature);
+  const rain=numOrNull(live.rain_mm??rf.expected_rain_mm??mw.expected_rain_mm??ov.daily_precipitation_mm);
+  const wind=numOrNull(live.wind_speed_ms??mw.wind_speed_ms??ov.wind_speed_ms);
+  const hum=numOrNull(live.humidity_pct??mw.relative_humidity_pct??ov.relative_humidity_pct);
+  const dew=numOrNull(live.dew_point_c??mw.dew_point_c??ov.dew_point_c);
+
+  const toneOrder={red:0,blue:1,amber:2,green:3,slate:4};
+  const toneText=(tone,arLbl,enLbl)=>({tone,priority:toneOrder[tone]??4,statusLabel:isAr?arLbl:enLbl});
+
+  const defs=[
+    {
+      key:'vci',
+      label:isAr?'مؤشر حالة الغطاء (VCI)':'Vegetation Health (VCI)',
+      val:vci,
+      display:vci!=null?`${vci.toFixed(0)}%`:'—',
+      icon:paths.scan||paths.leaf,
+      evalFn:v=>{
+        if(v==null)return toneText('slate','غير متوفر','Unavailable');
+        if(v<35)return toneText('red','خطر جفاف','Drought Stress');
+        if(v<55)return toneText('amber','مراقبة','Watch');
+        return toneText('green','مثالي','Optimal');
+      }
+    },
+    {
+      key:'ndvi',
+      label:isAr?'كثافة الغطاء (NDVI)':'Canopy Greenness (NDVI)',
+      val:ndvi,
+      display:ndvi!=null?ndvi.toFixed(2):'—',
+      icon:paths.scan||paths.sun,
+      evalFn:v=>{
+        if(v==null)return toneText('slate','غير متوفر','Unavailable');
+        if(v<0.20)return toneText('red','غطاء مجهد','Stressed Canopy');
+        if(v<0.40)return toneText('amber','غطاء متوسط','Moderate');
+        return toneText('green','غطاء نشط','Healthy');
+      }
+    },
+    {
+      key:'ndwi',
+      label:isAr?'محتوى الماء بالنبات (NDWI)':'Leaf Water Index (NDWI)',
+      val:ndwi,
+      display:ndwi!=null?ndwi.toFixed(2):'—',
+      icon:paths.droplet,
+      evalFn:v=>{
+        if(v==null)return toneText('slate','غير متوفر','Unavailable');
+        if(v<-0.10)return toneText('red','عطش مائي','Water Deficit');
+        if(v<=0.05)return toneText('amber','حذر','Moderate Watch');
+        return toneText('green','رطوبة جيدة','Well Hydrated');
+      }
+    },
+    {
+      key:'soil_moisture',
+      label:isAr?'رطوبة التربة':'Soil Moisture',
+      val:sm,
+      display:sm!=null?`${sm.toFixed(1)}%`:'—',
+      icon:paths.droplet,
+      evalFn:v=>{
+        if(v==null)return toneText('slate','غير متوفر','Unavailable');
+        if(v<18)return toneText('red','جفاف جذور','Dry Stress');
+        if(v<28)return toneText('amber','تحت المراقبة','Watch');
+        if(v>75)return toneText('blue','رطوبة عالية','High Moisture');
+        return toneText('green','مثالي','Optimal');
+      }
+    },
+    {
+      key:'temperature',
+      label:isAr?'درجة الحرارة':'Temperature',
+      val:temp,
+      display:temp!=null?`${temp.toFixed(1)} °C`:'—',
+      icon:paths.thermometer,
+      evalFn:v=>{
+        if(v==null)return toneText('slate','غير متوفر','Unavailable');
+        if(v<5)return toneText('blue','خطر صقيع','Frost Risk');
+        if(v>34)return toneText('red','إجهاد حراري','Heat Stress');
+        if(v>=29)return toneText('amber','دافئ','Warm Watch');
+        return toneText('green','مثالي','Optimal');
+      }
+    },
+    {
+      key:'rain',
+      label:isAr?'الأمطار':'Rainfall',
+      val:rain,
+      display:rain!=null?`${rain.toFixed(1)} mm`:'—',
+      icon:paths.rain,
+      evalFn:v=>{
+        if(v==null)return toneText('slate','غير متوفر','Unavailable');
+        if(v>=15)return toneText('blue','أمطار غزيرة','Heavy Rain');
+        if(v>=1)return toneText('green','هطول مفيد','Beneficial Rain');
+        if(sm!=null && sm<22)return toneText('amber','جاف — راقب الري','Dry Spell');
+        return toneText('green','مستقر','Clear / Safe');
+      }
+    },
+    {
+      key:'wind',
+      label:isAr?'سرعة الرياح':'Wind Speed',
+      val:wind,
+      display:wind!=null?`${wind.toFixed(1)} m/s`:'—',
+      icon:paths.wind,
+      evalFn:v=>{
+        if(v==null)return toneText('slate','غير متوفر','Unavailable');
+        if(v>=8)return toneText('red','رياح شديدة','High Wind');
+        if(v>=4.5)return toneText('amber','رياح معتدلة','Moderate Wind');
+        return toneText('green','هادئة وآمنة','Calm / Safe');
+      }
+    },
+    {
+      key:'humidity',
+      label:isAr?'الرطوبة النسبية':'Humidity',
+      val:hum,
+      display:hum!=null?`${hum.toFixed(0)}%`:'—',
+      icon:paths.cloud,
+      evalFn:v=>{
+        if(v==null)return toneText('slate','غير متوفر','Unavailable');
+        if(v<25)return toneText('red','جفاف جوي شديد','Very Dry Air');
+        if(v<40)return toneText('amber','رطوبة منخفضة','Low Humidity');
+        if(v>82)return toneText('blue','رطوبة مرتفعة','High Humidity');
+        return toneText('green','مثالي','Optimal');
+      }
+    },
+    {
+      key:'dew_point',
+      label:isAr?'نقطة الندى':'Dew Point',
+      val:dew,
+      display:dew!=null?`${dew.toFixed(1)} °C`:'—',
+      icon:paths.dew,
+      evalFn:v=>{
+        if(v==null)return toneText('slate','غير متوفر','Unavailable');
+        if(v<=2)return toneText('blue','تنبيه صقيع','Frost Risk');
+        if(v>18)return toneText('amber','ندى مرتفع','Humid Dew');
+        return toneText('green','آمن','Safe');
+      }
+    }
+  ];
+
+  return defs.map((d,idx)=>{
+    const ev=d.evalFn(d.val);
+    return Object.assign({},d,ev,{origIdx:idx});
+  }).sort((a,b)=>(a.priority-b.priority)||(a.origIdx-b.origIdx));
+}
+
+function buildDroughtForecastBox(data, isFarmerView){
+  const isAr=I18N.lang==='ar';
+  const v5=data.v5pro_predictions||{};
+  const fm=data.forecast_monthly_vci||{};
+  const vciMeta=v5.vci_meta!=null?Number(v5.vci_meta):(fm.pred_vci_1m!=null?Number(fm.pred_vci_1m):null);
+  const severity=v5.drought_severity!=null?Number(v5.drought_severity):(fm.drought_severity_idx!=null?Number(fm.drought_severity_idx):(vciMeta!=null?Number((100-vciMeta).toFixed(2)):null));
+  const alert3=v5.alert_3_level||(severity!=null?(severity>=65?'Severe_Alert':(severity>=45?'Moderate_Watch':'Normal_Healthy')):'Normal_Healthy');
+  const class5=v5.class_5_ordinal||fm.drought_class_1m||data.predicted_drought_class||'Normal_Condition';
+  const probSevere=v5['prob_severe_drought_%']!=null?Number(v5['prob_severe_drought_%']):null;
+
+  const lowAlert=String(alert3).toLowerCase();
+  const lowCls=String(class5).toLowerCase();
+  let boxTone='green';
+  let boxStatusTxt=isAr?'سليم / لا يوجد جفاف':'Healthy / No Drought';
+  if(lowAlert.includes('severe')||lowAlert.includes('extreme')||lowCls.includes('severe')||lowCls.includes('extreme')||(probSevere!=null&&probSevere>=60)){
+    boxTone='red';
+    boxStatusTxt=isAr?'إنذار جفاف شديد أو حرج':'Severe / Extreme Drought Alert';
+  }else if(lowAlert.includes('watch')||lowAlert.includes('moderate')||lowCls.includes('mild')||lowCls.includes('moderate')||(probSevere!=null&&probSevere>=35)){
+    boxTone='amber';
+    boxStatusTxt=isAr?'مراقبة متوسطة للجفاف':'Moderate Drought Watch';
+  }
+
+  const paths=(window.JEIcons&&window.JEIcons.paths)||{};
+  const iconNode=makeCleanSvgIcon(paths.scan||paths.thermometer,20);
+  const alertDisplay=isAr?formatEnum(alert3):String(alert3).replace(/_/g,' ');
+  const classDisplay=isAr?formatEnum(class5):String(class5).replace(/_/g,' ');
+
+  return h('aside',{class:`je-drought-forecast-box je-tone-${boxTone}`,role:'region','aria-label':isAr?'توقعات الجفاف للشهر القادم':'Drought Forecast Box'},
+    h('div',{class:'je-df-head'},
+      h('div',{style:'display:flex;align-items:center;gap:8px;min-width:0;'},
+        iconNode,
+        h('div',{},
+          h('span',{class:'je-df-eyebrow'},isAr?'توقعات الذكاء الاصطناعي v5-Pro':'v5-Pro AI Drought Forecast'),
+          h('h3',{class:'je-df-title'},boxStatusTxt)
+        )
+      ),
+      h('span',{class:`je-hci-badge je-tone-${boxTone}`,dir:'ltr'},alertDisplay)
+    ),
+    h('div',{class:'je-df-metrics'},
+      h('div',{class:'je-df-stat'},
+        h('span',{class:'je-df-stat-lbl'},isAr?'مؤشر VCI المتوقع الشهر القادم':'Predicted Next-Month VCI'),
+        h('strong',{class:'je-df-stat-val',dir:'ltr'},vciMeta!=null?`${vciMeta.toFixed(1)}%`:'—')
+      ),
+      h('div',{class:'je-df-stat'},
+        h('span',{class:'je-df-stat-lbl'},isAr?'شدة الجفاف (Drought Severity)':'Drought Severity'),
+        h('strong',{class:'je-df-stat-val',dir:'ltr'},severity!=null?`${severity.toFixed(1)}%`:'—')
+      ),
+      h('div',{class:'je-df-stat'},
+        h('span',{class:'je-df-stat-lbl'},isAr?'مستوى الإنذار والتصنيف':'Alert Level & Class'),
+        h('strong',{class:'je-df-stat-val-sm'},isFarmerView?`${alertDisplay} · ${classDisplay}`:`${alert3} / ${class5}`)
+      ),
+      h('div',{class:'je-df-stat'},
+        h('span',{class:'je-df-stat-lbl'},isAr?'احتمالية الجفاف الشديد':'Severe Drought Probability'),
+        h('strong',{class:'je-df-stat-val',dir:'ltr'},probSevere!=null?`${probSevere.toFixed(1)}%`:'—')
+      )
+    ),
+    h('div',{class:'je-df-legend'},
+      isAr
+        ?'دليل الألوان: أخضر = سليم / لا جفاف · كهرماني = مراقبة متوسطة · أحمر = إنذار جفاف شديد'
+        :'Color Legend: Green = Healthy / No Drought · Amber = Moderate Watch · Red = Severe / Extreme Drought'
+    )
+  );
+}
+
 // ---- Live Drought Verdict Banner Renderer ----
 function renderDroughtVerdict(data){
   try{
@@ -2747,6 +3026,10 @@ function renderDroughtVerdict(data){
     container.style.display='none';
   }else{
     container.style.display='';
+  }
+  if(data.status==='unavailable'){
+    renderTelemetryUnavailableNotice(container, data.reason||data.detail);
+    return;
   }
   const isAr=I18N.lang==='ar';
   const isDrought=Boolean(data.has_drought);
@@ -2927,9 +3210,35 @@ function renderDroughtVerdict(data){
     isResearcherView?comparisonNode:null
   );
 
+  const hciCards=classifyHciReadings(data, smPctNum).map(item=>
+    h('article',{class:`je-hci-card je-tone-${item.tone}`,'aria-label':`${item.label}: ${item.display}`},
+      h('div',{class:'je-hci-card-top'},
+        makeCleanSvgIcon(item.icon,18),
+        h('span',{class:`je-hci-badge je-tone-${item.tone}`},item.statusLabel)
+      ),
+      h('div',{class:'je-hci-card-body'},
+        h('span',{class:'je-hci-lbl'},item.label),
+        h('strong',{class:'je-hci-val',dir:'ltr'},item.display)
+      )
+    )
+  );
+  const captureDateStr=(data.live_readings&&data.live_readings.capture_date)||data.sentinel_capture_date||data.observation_date||'';
+  const liveGridPanel=h('section',{class:'je-hci-live-panel',role:'region','aria-label':isAr?'القراءات الحية للحقل':'Live Readings Grid'},
+    h('div',{class:'je-hci-panel-head'},
+      h('div',{style:'display:flex;align-items:center;gap:8px;flex-wrap:wrap;'},
+        h('h3',{style:'margin:0;font-size:1.02rem;color:var(--text-primary);'},isAr?'القراءات الحية المباشرة (مرتبة حسب الأولوية)':'Live Field Readings (Prioritized by Risk)'),
+        h('span',{class:'mono-badge emerald'},regionDisp)
+      ),
+      captureDateStr?h('span',{class:'mono-badge',dir:'ltr',style:'font-size:0.73rem;'},`S2/Live: ${captureDateStr}`):null
+    ),
+    h('div',{class:'je-hci-metrics-grid'},...hciCards)
+  );
+  const forecastBox=buildDroughtForecastBox(data, isFarmerView);
+  const topPriorityGrid=h('div',{class:'je-hci-top-grid'},liveGridPanel,forecastBox);
+
   const mwSection=renderMicroWeatherSection(data);
   const v2Section=renderV2ForecastCards(data,{isFarmerView});
-  container.replaceChildren(...[proactiveBanner,card,v2Section,mwSection].filter(Boolean));
+  container.replaceChildren(...[topPriorityGrid,proactiveBanner,card,v2Section,mwSection].filter(Boolean));
   container.scrollIntoView({behavior:'smooth',block:'nearest'});
   }catch(verdictErr){
     console.error('renderDroughtVerdict error:', verdictErr);
@@ -3075,6 +3384,51 @@ function syncMapCoordInputs(lat, lon){
   ['lon-input','map-top-lon-input'].forEach(id=>{const el=document.getElementById(id);if(el)el.value=lonStr;});
   document.querySelectorAll('input[name="lat"]').forEach(el=>{el.value=latStr;});
   document.querySelectorAll('input[name="lon"]').forEach(el=>{el.value=lonStr;});
+}
+
+function getSentinelLayerLabels(){
+  const isAr=!window.I18N||window.I18N.lang==='ar';
+  return {
+    isAr,
+    controlLabel:isAr?'طبقة القمر الصناعي الحية':'Live Satellite Layer',
+    basemap:isAr?'خريطة الأساس (عالية الدقة)':'Basemap (High-Res)',
+    rgb:isAr?'Sentinel-2 مباشر (RGB)':'Sentinel-2 Live (RGB)',
+    ndvi:isAr?'Sentinel-2 مباشر (NDVI)':'Sentinel-2 Live (NDVI)',
+    opacity:isAr?'الشفافية':'Opacity',
+    ndviBare:isAr?'تربة جرداء':'Bare Soil',
+    ndviDense:isAr?'غطاء نباتي كثيف':'Dense Vegetation',
+    loading:isAr?'جارٍ تحميل Sentinel-2...':'Loading Sentinel-2...',
+    fallbackNoScene:isAr
+      ?'لا تتوفر مرئية Sentinel-2 صافية حديثة؛ تم الرجوع إلى خريطة الأساس.'
+      :'No clear recent Sentinel-2 scene; showing static basemap.',
+    fallbackUnavailable:isAr
+      ?'مرئية Sentinel-2 المباشرة غير متاحة حالياً؛ تم الرجوع إلى خريطة الأساس.'
+      :'Live Sentinel-2 layer unavailable; showing static basemap.',
+    dismiss:isAr?'إخفاء':'Dismiss'
+  };
+}
+
+function formatSentinelMetaBadge(meta){
+  if(!meta)return '';
+  const isAr=!window.I18N||window.I18N.lang==='ar';
+  const dateStr=String(meta.capture_date||'—');
+  const cloudVal=meta.cloud_pct!=null&&Number.isFinite(Number(meta.cloud_pct))
+    ?Number(meta.cloud_pct).toFixed(1).replace(/\.0$/,'')
+    :'—';
+  const resM=meta.resolution_m!=null?meta.resolution_m:10;
+  if(isAr){
+    return `التصوير: ${dateStr} | السحب: ${cloudVal}% | ${resM}م (Sentinel-2)`;
+  }
+  return `Imagery: ${dateStr} | Cloud: ${cloudVal}% | ${resM}m (Sentinel-2)`;
+}
+
+function syncMapSentinelLocation(lat, lon, opts){
+  if(lat==null||lon==null)return;
+  const latN=Number(lat),lonN=Number(lon);
+  if(!Number.isFinite(latN)||!Number.isFinite(lonN))return;
+  if(window.appMap&&typeof window.appMap.setSentinelLocation==='function'){
+    window.appMap.setSentinelLocation(latN,lonN,opts||{});
+  }
 }
 
 function openFarmStatusModal(farmIdOrOpts, coords){
@@ -3846,7 +4200,7 @@ function communityFeedPanel(id,role,user,getRegionFn,getCropFn){
 window.UI={
   h,hs,t,pick,fmt,formatEnum,imgSrc,okImage,toast,fail,showConflictBanner,kpi,badge,empty,hbar,table,form,
   section,panel,tabs,lineChart,barList,csv,download,exportRows,ragPanel,communityFeedPanel,zoneSchedulerPanel,
-  boot,shell,selectTab,setBreadcrumb,renderDroughtVerdict,renderV2ForecastCards,renderMicroWeatherSection,openSettingsDrawer,openFarmStatusModal,syncMapCoordInputs,mountUniversalFarmBar,buildSequentialFarmRegistrationCard,reportsPanel,buildGlobalComparisonTable,setActiveFarm,getActiveFarm,
+  boot,shell,selectTab,setBreadcrumb,renderDroughtVerdict,renderTelemetryUnavailableNotice,renderV2ForecastCards,renderMicroWeatherSection,openSettingsDrawer,openFarmStatusModal,syncMapCoordInputs,getSentinelLayerLabels,formatSentinelMetaBadge,syncMapSentinelLocation,mountUniversalFarmBar,buildSequentialFarmRegistrationCard,reportsPanel,buildGlobalComparisonTable,setActiveFarm,getActiveFarm,
   renderAuditInspector,recordAuditRun,buildMasterAuditPanel,ZONES_24,
   getMap:()=>window.appMap
 };

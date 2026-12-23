@@ -81,6 +81,9 @@ UI.boot('researcher',NAV,'res_title',s=>{
       if (window.appMap && typeof window.appMap.fetchAndRenderPixelGrid === 'function') {
         window.appMap.fetchAndRenderPixelGrid(null, data.geojson || null, { lat: Number(lat), lon: Number(lon) });
       }
+      if (UI.syncMapSentinelLocation) {
+        UI.syncMapSentinelLocation(Number(lat), Number(lon));
+      }
       if (UI.renderDroughtVerdict) {
         UI.renderDroughtVerdict(res);
       }

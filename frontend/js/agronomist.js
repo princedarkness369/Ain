@@ -57,6 +57,9 @@ UI.boot('agronomist',NAV,'agro_title',s=>{
       if (window.appMap && typeof window.appMap.fetchAndRenderPixelGrid === 'function') {
         window.appMap.fetchAndRenderPixelGrid(selectedFarm ? selectedFarm.farm_id : null, data.geojson || null, { lat: Number(lat), lon: Number(lon) });
       }
+      if (UI.syncMapSentinelLocation) {
+        UI.syncMapSentinelLocation(Number(lat), Number(lon));
+      }
       if (UI.renderDroughtVerdict) {
         UI.renderDroughtVerdict(res);
       }
@@ -98,6 +101,11 @@ UI.boot('agronomist',NAV,'agro_title',s=>{
         toast(' '+farm.farm_name+' ('+farm.crop_type+')');
         if (farm.boundary_geojson || (farm.boundary_coords && farm.boundary_coords.length >= 3)) {
           window.appMap.loadPolygon(farm.boundary_geojson || farm.boundary_coords, farm.is_locked, farm.farm_id);
+        } else if (farm.center_lat != null && farm.center_lon != null) {
+          window.appMap.flyTo([farm.center_lat, farm.center_lon], 16);
+        }
+        if (UI.syncMapSentinelLocation && (farm.center_lat != null || farm.lat != null)) {
+          UI.syncMapSentinelLocation(farm.center_lat != null ? farm.center_lat : farm.lat, farm.center_lon != null ? farm.center_lon : farm.lon);
         }
         triggerSatelliteAnalysis({ centroid: [farm.center_lat || farm.lat, farm.center_lon || farm.lon], geojson: farm.boundary_geojson, boundary_coords: farm.boundary_coords });
       };

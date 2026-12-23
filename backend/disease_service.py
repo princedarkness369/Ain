@@ -22,19 +22,27 @@ import io
 import json
 import logging
 import re
+import tempfile
 import time
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+import h5py
+import numpy as np
 import requests
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from PIL import Image, ImageOps
-from torchvision import models
 
-from config import CNN_MODEL_PATH, OLLAMA_BASE_URL, OLLAMA_VISION_MODEL
+from config import (
+    CNN_MODEL_PATH,
+    OLLAMA_BASE_URL,
+    OLLAMA_VISION_MODEL,
+    PLANT_CLASS_MAPPINGS_PATH,
+)
 
 logger = logging.getLogger("jordans_eye.disease_vision")
 
@@ -46,8 +54,8 @@ SPECIES_CATALOG: Dict[str, Dict[str, Any]] = {
     "citrus_lemon": {
         "ar": "ورقة ليمون / حمضيات",
         "en": "Lemon / Citrus Leaf",
-        "in_disease_subset": False,
-        "pv_prefixes": ["Orange"],
+        "in_disease_subset": True,
+        "pv_prefixes": ["Orange", "orange"],
     },
     "olive": {
         "ar": "ورقة زيتون",
@@ -58,62 +66,80 @@ SPECIES_CATALOG: Dict[str, Dict[str, Any]] = {
     "cucumber": {
         "ar": "ورقة خيار / قرعيات",
         "en": "Cucumber / Cucurbit Leaf",
-        "in_disease_subset": False,
-        "pv_prefixes": ["Squash"],
+        "in_disease_subset": True,
+        "pv_prefixes": ["Squash", "squash"],
     },
     "tomato": {
         "ar": "ورقة بندورة (طماطم)",
         "en": "Tomato Leaf",
         "in_disease_subset": True,
-        "pv_prefixes": ["Tomato"],
+        "pv_prefixes": ["Tomato", "tomato"],
     },
     "potato": {
         "ar": "ورقة بطاطا",
         "en": "Potato Leaf",
         "in_disease_subset": True,
-        "pv_prefixes": ["Potato"],
+        "pv_prefixes": ["Potato", "potato"],
     },
     "pepper": {
         "ar": "ورقة فلفل حلو",
         "en": "Bell Pepper Leaf",
         "in_disease_subset": True,
-        "pv_prefixes": ["Pepper,_bell", "Pepper"],
+        "pv_prefixes": ["Pepper,_bell", "Pepper, bell", "pepper, bell", "Pepper"],
     },
     "grape": {
         "ar": "ورقة عنب",
         "en": "Grape Leaf",
         "in_disease_subset": True,
-        "pv_prefixes": ["Grape"],
+        "pv_prefixes": ["Grape", "grape"],
     },
     "peach": {
         "ar": "ورقة دراق",
         "en": "Peach Leaf",
         "in_disease_subset": True,
-        "pv_prefixes": ["Peach"],
+        "pv_prefixes": ["Peach", "peach"],
     },
     "apple": {
         "ar": "ورقة تفاح",
         "en": "Apple Leaf",
         "in_disease_subset": True,
-        "pv_prefixes": ["Apple"],
+        "pv_prefixes": ["Apple", "apple"],
     },
     "strawberry": {
         "ar": "ورقة فراولة",
         "en": "Strawberry Leaf",
         "in_disease_subset": True,
-        "pv_prefixes": ["Strawberry"],
+        "pv_prefixes": ["Strawberry", "strawberry"],
     },
     "cherry": {
         "ar": "ورقة كرز",
         "en": "Cherry Leaf",
         "in_disease_subset": True,
-        "pv_prefixes": ["Cherry"],
+        "pv_prefixes": ["Cherry", "cherry (including sour)"],
     },
     "corn": {
         "ar": "ورقة ذرة",
         "en": "Corn (Maize) Leaf",
         "in_disease_subset": True,
-        "pv_prefixes": ["Corn_(maize)", "Corn"],
+        "pv_prefixes": ["Corn_(maize)", "corn (maize)", "Corn"],
+    },
+    "blueberry": {
+        "ar": "ورقة توت أزرق",
+        "en": "Blueberry Leaf",
+        "in_disease_subset": True,
+        "pv_prefixes": ["blueberry"],
+    },
+    "raspberry": {
+        "ar": "ورقة توت عليق",
+        "en": "Raspberry Leaf",
+        "in_disease_subset": True,
+        "pv_prefixes": ["raspberry"],
+    },
+    "soybean": {
+        "ar": "ورقة فول الصويا",
+        "en": "Soybean Leaf",
+        "in_disease_subset": True,
+        "pv_prefixes": ["soybean"],
     },
 }
 
@@ -125,70 +151,246 @@ for _sp_key, _sp_meta in SPECIES_CATALOG.items():
 
 DISEASE_AR_MAP: Dict[str, str] = {
     "healthy": "ورقة سليمة وخالية من الأعراض المرضية",
+    "early blight": "الندوة المبكرة (تبقع الأوراق الفطري)",
     "early_blight": "الندوة المبكرة (تبقع الأوراق الفطري)",
+    "late blight": "الندوة المتأخرة",
     "late_blight": "الندوة المتأخرة",
+    "bacterial spot": "التبقع البكتيري",
     "bacterial_spot": "التبقع البكتيري",
+    "leaf mold": "عفن الأوراق",
     "leaf_mold": "عفن الأوراق",
+    "septoria leaf spot": "تبقع السبتوريا الورقي",
     "septoria_leaf_spot": "تبقع السبتوريا الورقي",
+    "cercospora leaf spot gray leaf spot": "التبقع الرمادي (السيركوسبورا) على الأوراق",
+    "common rust": "الصدأ الشائع",
+    "northern leaf blight": "لفحة الأوراق الشمالية",
+    "spider mites two spotted spider mite": "إصابة العنكبوت الأحمر ذو البقعتين",
     "spider_mites": "إصابة العنكبوت الأحمر (الحلم)",
+    "target spot": "التبقع الحلقي (Target Spot)",
     "target_spot": "التبقع الحلقي (Target Spot)",
+    "tomato yellow leaf curl virus": "فيروس تجعد واصفرار أوراق البندورة",
     "yellow_leaf_curl_virus": "فيروس تجعد واصفرار أوراق البندورة",
+    "tomato mosaic virus": "فيروس موزاييك البندورة",
     "mosaic_virus": "فيروس الموزاييك",
+    "powdery mildew": "البياض الدقيقي",
     "powdery_mildew": "البياض الدقيقي",
+    "apple scab": "جرب التفاح",
     "apple_scab": "جرب التفاح",
+    "black rot": "العفن الأسود",
     "black_rot": "العفن الأسود",
+    "cedar apple rust": "صدأ التفاح الأرزي",
     "cedar_apple_rust": "صدأ التفاح",
+    "esca (black measles)": "مرض الإسكا (الحصبة السوداء في العنب)",
     "esca": "مرض الإسكا (الحصبة السوداء في العنب)",
+    "leaf blight (isariopsis leaf spot)": "لفحة الأوراق (إيساريوبسيس)",
     "leaf_blight": "لفحة الأوراق",
+    "leaf scorch": "احتراق حواف الأوراق",
     "leaf_scorch": "احتراق حواف الأوراق",
+    "haunglongbing (citrus greening)": "اخضرار الحمضيات (هوانغلونغبينغ)",
     "haunglongbing": "اخضرار الحمضيات / اصفرار العروق",
 }
 
 
 # ==============================================================================
-# 1. EXACT MODEL ARCHITECTURE FROM TRAINING NOTEBOOK (plant_disease_colab.ipynb)
+# 1. DISEASE-FIRST MOBILENETV2 MTL MODEL LOADER (.keras + class_mappings.json)
 # ==============================================================================
-class PlantDiseaseNet(nn.Module):
-    """Pre-trained backbone + custom head (GAP -> Dropout -> Dense -> Dropout -> Dense)."""
-
-    def __init__(self, backbone: str, num_classes: int, dropout: float = 0.3):
+class _KerasConv2d(nn.Module):
+    def __init__(self, in_c: int, out_c: int, k: int, stride: int, padding_mode: str):
         super().__init__()
-        if backbone == "mobilenet_v3_large":
-            self.backbone, feat = models.mobilenet_v3_large(weights=None).features, 960
-        elif backbone == "efficientnet_b4":
-            self.backbone, feat = models.efficientnet_b4(weights=None).features, 1792
-        elif backbone == "resnet50":
-            self.backbone = nn.Sequential(*list(models.resnet50(weights=None).children())[:-2])
-            feat = 2048
-        else:
-            raise ValueError(f"Unsupported backbone: {backbone}")
-
-        self.head = nn.Sequential(
-            nn.AdaptiveAvgPool2d(1),
-            nn.Flatten(),
-            nn.Dropout(dropout),
-            nn.Linear(feat, 512),
-            nn.ReLU(inplace=True),
-            nn.Dropout(dropout),
-            nn.Linear(512, num_classes),
-        )
+        self.stride = int(stride)
+        self.k = int(k)
+        self.padding_mode = padding_mode
+        pad = 1 if (padding_mode == "same" and stride == 1 and k == 3) else 0
+        self.conv = nn.Conv2d(in_c, out_c, kernel_size=k, stride=stride, padding=pad, bias=False)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.head(self.backbone(x))
+        if self.padding_mode == "same" and self.stride == 2 and self.k == 3:
+            x = F.pad(x, (0, 1, 0, 1))
+        return self.conv(x)
+
+
+class _KerasDepthwiseConv2d(nn.Module):
+    def __init__(self, channels: int, k: int, stride: int, padding_mode: str):
+        super().__init__()
+        self.stride = int(stride)
+        self.k = int(k)
+        self.padding_mode = padding_mode
+        pad = 1 if (padding_mode == "same" and stride == 1 and k == 3) else 0
+        self.dw = nn.Conv2d(channels, channels, kernel_size=k, stride=stride, padding=pad, groups=channels, bias=False)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self.padding_mode == "same" and self.stride == 2 and self.k == 3:
+            x = F.pad(x, (0, 1, 0, 1))
+        return self.dw(x)
+
+
+class KerasMobileNetV2MTL(nn.Module):
+    """
+    Exact PyTorch execution graph reconstructed from `plant_disease_first_best.keras`
+    (`Disease-First MobileNetV2 MTL`) with native Grad-CAM support on `out_relu`.
+    """
+
+    def __init__(self, keras_path: Path):
+        super().__init__()
+        with zipfile.ZipFile(keras_path, "r") as z:
+            self.metadata = json.loads(z.read("metadata.json").decode("utf-8")) if "metadata.json" in z.namelist() else {}
+            cfg = json.loads(z.read("config.json").decode("utf-8"))
+            tmp_h5 = Path(tempfile.gettempdir()) / f"je_weights_{keras_path.stem}.h5"
+            tmp_h5.write_bytes(z.read("model.weights.h5"))
+
+        bb_cfg = next(l for l in cfg["config"]["layers"] if l["name"] == "mobilenetv2_backbone")
+        self.bb_layers_cfg: List[Dict[str, Any]] = bb_cfg["config"]["layers"]
+        self.bb_modules = nn.ModuleDict()
+        self._last_conv_features: Optional[torch.Tensor] = None
+
+        # Channel tracker for Conv2D / BatchNorm construction
+        ch_map: Dict[str, int] = {}
+        conv_idx = 0
+        dw_idx = 0
+        bn_idx = 0
+
+        def _parse_inbounds(inbounds) -> List[str]:
+            if not inbounds:
+                return []
+            args = inbounds[0].get("args", [])
+            names: List[str] = []
+            for a in args:
+                if isinstance(a, list):
+                    for sub in a:
+                        if isinstance(sub, dict) and "config" in sub and "keras_history" in sub["config"]:
+                            names.append(sub["config"]["keras_history"][0])
+                elif isinstance(a, dict) and "config" in a and "keras_history" in a["config"]:
+                    names.append(a["config"]["keras_history"][0])
+            return names
+
+        with h5py.File(tmp_h5, "r") as h5f:
+            fl = h5f["layers"]["functional"]["layers"]
+            for layer in self.bb_layers_cfg:
+                lname = layer["name"]
+                cls = layer["class_name"]
+                lcfg = layer.get("config", {})
+                in_names = _parse_inbounds(layer.get("inbound_nodes") or [])
+                in_name = in_names[0] if in_names else None
+
+                if cls == "InputLayer":
+                    ch_map[lname] = 3
+                elif cls == "ZeroPadding2D":
+                    ch_map[lname] = ch_map[in_name]
+                elif cls == "ReLU":
+                    ch_map[lname] = ch_map[in_name]
+                    self.bb_modules[lname] = nn.ReLU6(inplace=False)
+                elif cls == "Add":
+                    ch_map[lname] = ch_map[in_name]
+                elif cls == "Conv2D":
+                    h5k = "conv2d" if conv_idx == 0 else f"conv2d_{conv_idx}"
+                    conv_idx += 1
+                    w = fl[h5k]["vars"]["0"][()]  # (kH, kW, Cin, Cout)
+                    k_size = int(lcfg["kernel_size"][0])
+                    stride = int(lcfg["strides"][0])
+                    pad_mode = str(lcfg.get("padding", "valid"))
+                    cin, cout = w.shape[2], w.shape[3]
+                    mod = _KerasConv2d(cin, cout, k_size, stride, pad_mode)
+                    with torch.no_grad():
+                        mod.conv.weight.copy_(torch.tensor(np.transpose(w, (3, 2, 0, 1)).tolist(), dtype=torch.float32))
+                    self.bb_modules[lname] = mod
+                    ch_map[lname] = cout
+                elif cls == "DepthwiseConv2D":
+                    h5k = "depthwise_conv2d" if dw_idx == 0 else f"depthwise_conv2d_{dw_idx}"
+                    dw_idx += 1
+                    w = fl[h5k]["vars"]["0"][()]  # (kH, kW, C, 1)
+                    k_size = int(lcfg["kernel_size"][0])
+                    stride = int(lcfg["strides"][0])
+                    pad_mode = str(lcfg.get("padding", "valid"))
+                    ch = w.shape[2]
+                    mod = _KerasDepthwiseConv2d(ch, k_size, stride, pad_mode)
+                    with torch.no_grad():
+                        mod.dw.weight.copy_(torch.tensor(np.transpose(w, (2, 3, 0, 1)).tolist(), dtype=torch.float32))
+                    self.bb_modules[lname] = mod
+                    ch_map[lname] = ch
+                elif cls == "BatchNormalization":
+                    h5k = "batch_normalization" if bn_idx == 0 else f"batch_normalization_{bn_idx}"
+                    bn_idx += 1
+                    vars_g = fl[h5k]["vars"]
+                    gamma = vars_g["0"][()]
+                    beta = vars_g["1"][()]
+                    mean = vars_g["2"][()]
+                    var = vars_g["3"][()]
+                    eps = float(lcfg.get("epsilon", 0.001))
+                    bn = nn.BatchNorm2d(len(gamma), eps=eps)
+                    with torch.no_grad():
+                        bn.weight.copy_(torch.tensor(gamma.tolist(), dtype=torch.float32))
+                        bn.bias.copy_(torch.tensor(beta.tolist(), dtype=torch.float32))
+                        bn.running_mean.copy_(torch.tensor(mean.tolist(), dtype=torch.float32))
+                        bn.running_var.copy_(torch.tensor(var.tolist(), dtype=torch.float32))
+                    self.bb_modules[lname] = bn
+                    ch_map[lname] = len(gamma)
+
+            # MTL dense heads: dense (1280->256), dense_1 (256->128 crop), dense_2 (256->128 disease),
+            # dense_3 (128->14 crop_output), dense_4 (128->21 disease_output)
+            def _load_linear(h5_key: str) -> nn.Linear:
+                w = h5f["layers"][h5_key]["vars"]["0"][()]  # (In, Out)
+                b = h5f["layers"][h5_key]["vars"]["1"][()]  # (Out,)
+                lin = nn.Linear(w.shape[0], w.shape[1])
+                with torch.no_grad():
+                    lin.weight.copy_(torch.tensor(w.T.tolist(), dtype=torch.float32))
+                    lin.bias.copy_(torch.tensor(b.tolist(), dtype=torch.float32))
+                return lin
+
+            self.shared_dense_projection = _load_linear("dense")
+            self.crop_features = _load_linear("dense_1")
+            self.disease_features = _load_linear("dense_2")
+            self.crop_output = _load_linear("dense_3")
+            self.disease_output = _load_linear("dense_4")
+
+        try:
+            tmp_h5.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+    def forward_features(self, x: torch.Tensor) -> torch.Tensor:
+        tensors: Dict[str, torch.Tensor] = {}
+        for layer in self.bb_layers_cfg:
+            lname = layer["name"]
+            cls = layer["class_name"]
+            inbounds = layer.get("inbound_nodes") or []
+            if cls == "InputLayer":
+                tensors[lname] = x
+            elif cls == "ZeroPadding2D":
+                in_name = inbounds[0]["args"][0]["config"]["keras_history"][0]
+                pad = layer["config"]["padding"]
+                # Keras [[top, bottom], [left, right]] -> PyTorch (left, right, top, bottom)
+                tensors[lname] = F.pad(tensors[in_name], (pad[1][0], pad[1][1], pad[0][0], pad[0][1]))
+            elif cls == "Add":
+                args = inbounds[0]["args"][0]
+                a = tensors[args[0]["config"]["keras_history"][0]]
+                b = tensors[args[1]["config"]["keras_history"][0]]
+                tensors[lname] = a + b
+            else:
+                in_name = inbounds[0]["args"][0]["config"]["keras_history"][0]
+                tensors[lname] = self.bb_modules[lname](tensors[in_name])
+        last_name = self.bb_layers_cfg[-1]["name"]
+        return tensors[last_name]
+
+    def forward(self, x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        feat_map = self.forward_features(x)
+        gap = feat_map.mean(dim=(2, 3))
+        shared = F.relu(self.shared_dense_projection(gap))
+        crop_feat = F.relu(self.crop_features(shared))
+        dis_feat = F.relu(self.disease_features(shared))
+        crop_logits = self.crop_output(crop_feat)
+        disease_logits = self.disease_output(dis_feat)
+        return disease_logits, crop_logits, feat_map
 
 
 def preprocess_image_tensor(
-    img: Image.Image, img_size: int, mean: List[float], std: List[float], device: str
+    img: Image.Image, img_size: int, device: str
 ) -> torch.Tensor:
-    """Preprocesses input image to normalized PyTorch tensor matching trained checkpoint."""
-    resized = img.resize((img_size, img_size)).convert("RGB")
+    """Preprocesses RGB image to [-1.0, 1.0] matching Keras MobileNetV2 Rescaling(1/127.5, -1)."""
+    resized = img.resize((img_size, img_size), Image.Resampling.BILINEAR).convert("RGB")
     raw_bytes = resized.tobytes()
     t = torch.tensor(list(raw_bytes), dtype=torch.uint8).view(img_size, img_size, 3)
-    t = t.permute(2, 0, 1).float() / 255.0
-    mean_t = torch.tensor(mean).view(3, 1, 1)
-    std_t = torch.tensor(std).view(3, 1, 1)
-    normalized = (t - mean_t) / std_t
-    return normalized.unsqueeze(0).to(device)
+    t = t.permute(2, 0, 1).float() * (1.0 / 127.5) - 1.0
+    return t.unsqueeze(0).to(device)
 
 
 def _extract_leaf_visual_features(img: Image.Image) -> Dict[str, float]:
@@ -530,33 +732,38 @@ def _evaluate_farm_microclimate(
 
 
 def _translate_disease_ar(pred_label: str) -> str:
-    """Translates PlantVillage class name into clean Arabic disease name."""
+    """Translates disease class name into clean Arabic disease name."""
     parts = pred_label.split("___")
     disease_raw = parts[1].lower() if len(parts) > 1 else pred_label.lower()
+    disease_norm = disease_raw.replace("_", " ").strip()
+    if disease_norm in DISEASE_AR_MAP:
+        return DISEASE_AR_MAP[disease_norm]
+    if disease_raw in DISEASE_AR_MAP:
+        return DISEASE_AR_MAP[disease_raw]
     for key, ar_text in DISEASE_AR_MAP.items():
-        if key in disease_raw:
+        if key in disease_raw or key in disease_norm:
             return ar_text
-    return disease_raw.replace("_", " ").strip()
+    return disease_norm
 
 
 # ==============================================================================
-# 2. TWO-STAGE SERVICE IMPLEMENTATION
+# 2. TWO-STAGE SERVICE IMPLEMENTATION (Disease-First MobileNetV2 MTL)
 # ==============================================================================
 class PlantDiseaseService:
-    """Loads best_model.pt and runs Two-Stage Leaf Species + Disease Inference + Grad-CAM."""
+    """Loads plant_disease_first_best.keras + class_mappings.json and runs MTL Inference + Grad-CAM."""
 
     LOW_CONFIDENCE_THRESHOLD = 0.45
-    CALIBRATED_CONFIDENCE_THRESHOLD = 0.58
-    HIGH_ENTROPY_THRESHOLD = 0.45
+    CALIBRATED_CONFIDENCE_THRESHOLD = 0.50
+    HIGH_ENTROPY_THRESHOLD = 0.55
 
     def __init__(self):
-        self.model: Optional[PlantDiseaseNet] = None
+        self.model: Optional[KerasMobileNetV2MTL] = None
         self.class_names: List[str] = []
+        self.disease_classes: List[str] = []
+        self.crop_classes: List[str] = []
         self.img_size: int = 224
-        self.mean: List[float] = [0.485, 0.456, 0.406]
-        self.std: List[float] = [0.229, 0.224, 0.225]
         self.val_acc: Optional[float] = None
-        self.backbone_name: str = "mobilenet_v3_large"
+        self.backbone_name: str = "Disease-First MobileNetV2 MTL"
         self.model_version: str = "unknown"
         self.device: str = "cpu"
         self._load_model()
@@ -564,38 +771,42 @@ class PlantDiseaseService:
     def _load_model(self):
         if not CNN_MODEL_PATH.exists():
             raise FileNotFoundError(
-                f"CRITICAL: Plant disease model weights not found at '{CNN_MODEL_PATH}'. "
-                f"Please ensure best_model.pt or plant_disease_model.pt is present in the workspace."
+                f"CRITICAL: Plant disease model file not found at '{CNN_MODEL_PATH}'. "
+                f"Please ensure plant_disease_first_best.keras is present in models/."
+            )
+        if not PLANT_CLASS_MAPPINGS_PATH.exists():
+            raise FileNotFoundError(
+                f"CRITICAL: class_mappings.json not found at '{PLANT_CLASS_MAPPINGS_PATH}'."
             )
 
-        logger.info(f"Loading plant disease checkpoint from {CNN_MODEL_PATH}...")
+        logger.info(f"Loading new plant disease model from {CNN_MODEL_PATH}...")
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        ckpt = torch.load(CNN_MODEL_PATH, map_location=self.device)
 
-        self.class_names = ckpt["class_names"]
-        backbone_name = ckpt.get("backbone", "mobilenet_v3_large")
-        self.backbone_name = backbone_name
-        try:
-            self.model_version = datetime.fromtimestamp(CNN_MODEL_PATH.stat().st_mtime, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        except Exception:
-            self.model_version = "unknown"
-        dropout = ckpt.get("dropout", 0.3)
-        self.img_size = ckpt.get("img_size", 224)
-        self.mean = ckpt.get("mean", [0.485, 0.456, 0.406])
-        self.std = ckpt.get("std", [0.229, 0.224, 0.225])
-        self.val_acc = ckpt.get("val_acc")
+        mappings = json.loads(PLANT_CLASS_MAPPINGS_PATH.read_text(encoding="utf-8"))
+        self.disease_classes = list(mappings["disease_classes"])
+        self.crop_classes = list(mappings["crop_classes"])
+        self.class_names = list(self.disease_classes)
+        input_shape = mappings.get("input_shape", [224, 224, 3])
+        self.img_size = int(input_shape[0])
+        self.backbone_name = str(mappings.get("architecture", "Disease-First MobileNetV2 MTL"))
 
-        self.model = PlantDiseaseNet(
-            backbone=backbone_name,
-            num_classes=len(self.class_names),
-            dropout=dropout,
-        ).to(self.device)
-
-        self.model.load_state_dict(ckpt["model_state"])
+        self.model = KerasMobileNetV2MTL(CNN_MODEL_PATH).to(self.device)
         self.model.eval()
+
+        meta_date = (self.model.metadata or {}).get("date_saved")
+        keras_ver = (self.model.metadata or {}).get("keras_version")
+        if meta_date:
+            self.model_version = f"keras-{keras_ver or '3'} ({meta_date})"
+        else:
+            try:
+                self.model_version = datetime.fromtimestamp(CNN_MODEL_PATH.stat().st_mtime, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            except Exception:
+                self.model_version = "plant_disease_first_best"
+
         logger.info(
-            f"Successfully loaded PlantDiseaseNet ({backbone_name}) with {len(self.class_names)} classes. "
-            f"Checkpoint validation accuracy: {self.val_acc}"
+            f"Successfully loaded {self.backbone_name} ({CNN_MODEL_PATH.name}, {self.model_version}) | "
+            f"disease_classes={len(self.disease_classes)}, crop_classes={len(self.crop_classes)}, "
+            f"input_shape=({self.img_size}x{self.img_size}x3)"
         )
 
     def _generate_gradcam(
@@ -604,34 +815,20 @@ class PlantDiseaseService:
         orig_img: Image.Image,
         target_idx: int,
     ) -> Optional[str]:
-        """Computes Grad-CAM heatmap on the last convolutional feature layer of the backbone."""
+        """Computes Grad-CAM heatmap on the final MobileNetV2 backbone conv feature map (out_relu)."""
         try:
-            target_layer = self.model.backbone[-1]
-            activations = []
-            gradients = []
-
-            def forward_hook(module, inp, out):
-                activations.append(out)
-
-            def backward_hook(module, grad_in, grad_out):
-                gradients.append(grad_out[0])
-
-            handle_fwd = target_layer.register_forward_hook(forward_hook)
-            handle_bwd = target_layer.register_full_backward_hook(backward_hook)
-
             self.model.zero_grad()
-            logits = self.model(input_tensor)
-            score = logits[0, target_idx]
-            score.backward(retain_graph=True)
+            x_grad = input_tensor.clone().detach().requires_grad_(True)
+            disease_logits, _, feat_map = self.model(x_grad)
+            feat_map.retain_grad()
+            score = disease_logits[0, target_idx]
+            score.backward()
 
-            handle_fwd.remove()
-            handle_bwd.remove()
-
-            if not activations or not gradients:
+            if feat_map.grad is None:
                 return None
 
-            act = activations[0].detach()
-            grad = gradients[0].detach()
+            act = feat_map.detach()
+            grad = feat_map.grad.detach()
 
             weights = torch.mean(grad, dim=(2, 3), keepdim=True)
             cam = torch.sum(weights * act, dim=1, keepdim=True)
@@ -667,125 +864,71 @@ class PlantDiseaseService:
 
     def _identify_species_stage1(
         self,
-        probs: torch.Tensor,
+        crop_probs: torch.Tensor,
         vis: Dict[str, float],
         leaf_species_hint: Optional[str] = None,
     ) -> Tuple[str, float, bool]:
         """
-        Stage 1: Two-stage Leaf Species & Out-of-Distribution (OOD) Gate.
-        Combines optional user species hint, Softmax entropy/margin calibration,
-        and leaf morphology/gloss/HSV features so non-PlantVillage leaves
-        (e.g. Lemon/Citrus, Olive) never receive a false 98% Tomato label.
-        Returns (species_key, species_confidence, ood_triggered).
+        Stage 1: Multi-Task Crop Recognition from `crop_output` (14 classes)
+        combined with Jordanian orchard morphology priors (Olive / Citrus / Cucurbit).
         """
         if leaf_species_hint and leaf_species_hint in SPECIES_CATALOG:
             return leaf_species_hint, 0.96, (not SPECIES_CATALOG[leaf_species_hint]["in_disease_subset"])
 
         species_scores: Dict[str, float] = {k: 0.0 for k in SPECIES_CATALOG}
-
-        # 1. Aggregate model class-head probabilities per species
-        for idx, cls_name in enumerate(self.class_names):
-            pref = cls_name.split("___")[0].lower()
-            sp_key = PV_PREFIX_TO_SPECIES.get(pref)
+        for idx, crop_name in enumerate(self.crop_classes):
+            sp_key = PV_PREFIX_TO_SPECIES.get(crop_name.lower())
             if sp_key:
-                species_scores[sp_key] += float(probs[idx].item())
+                species_scores[sp_key] += float(crop_probs[idx].item())
 
-        # Softmax calibration metrics (entropy & top1-top2 margin)
-        num_classes = max(2, len(probs))
-        eps_probs = torch.clamp(probs, min=1e-8)
-        norm_entropy = float(-(eps_probs * torch.log(eps_probs)).sum().item() / torch.log(torch.tensor(float(num_classes))).item())
-        top2 = torch.topk(probs, k=min(2, num_classes)).values
-        margin = float((top2[0] - top2[1]).item()) if len(top2) > 1 else float(top2[0].item())
-        max_raw_prob = float(probs.max().item())
-
-        # 2. Morphology & color priors for Jordanian orchard & field crops
         ar = vis["aspect_ratio"]
-        fill = vis["fill_ratio"]
-        comp = vis["compactness"]
         sat = vis["mean_sat"]
-        gloss = vis["gloss_ratio"]
         silvery = vis["silvery_ratio"]
-
-        # Citrus / Lemon: broad ovate smooth-margin leaf, waxy/glossy surface, compact shape
-        # Note: Softmax can output 95-99% Tomato on OOD Citrus leaves, so morphology gate
-        # must fire independently of max_raw_prob when smooth-margin + glossy cues are strong.
-        citrus_morph = 0.0
-        if 1.12 <= ar <= 2.35 and fill >= 0.48 and comp >= 0.14:
-            citrus_morph += 0.42
-        if gloss >= 0.025 or (sat >= 0.28 and vis["mean_g"] > vis["mean_r"] * 1.05):
-            citrus_morph += 0.35
-        if species_scores["citrus_lemon"] >= 0.04:
-            citrus_morph += 0.25
-        if (norm_entropy > 0.32 or margin < 0.55) and 1.12 <= ar <= 2.35 and fill >= 0.48:
-            citrus_morph += 0.20
-        species_scores["citrus_lemon"] += citrus_morph
-
-        # Olive: narrow lanceolate + silvery muted green
-        olive_morph = 0.0
         if ar >= 2.40 and silvery >= 0.20 and sat < 0.38:
-            olive_morph += 0.85
-        species_scores["olive"] += olive_morph
-
-        # Cucumber / Cucurbit: broad palmate/cordate leaf with high fill and matte texture
-        if ar <= 1.35 and fill >= 0.55 and gloss < 0.02 and species_scores["cucumber"] >= 0.04:
-            species_scores["cucumber"] += 0.30
-
-        # Suppress false Tomato/Peach overconfidence when smooth ovate/glossy morphology contradicts lobed Tomato
-        ood_triggered = False
-        if fill >= 0.50 and comp >= 0.16 and (gloss >= 0.025 or citrus_morph >= 0.65):
-            species_scores["tomato"] *= 0.20
-            ood_triggered = True
-        elif fill >= 0.54 and comp >= 0.18 and max_raw_prob < 0.78:
-            species_scores["tomato"] *= 0.45
-            ood_triggered = True
-
-        if ar < 2.15 and max_raw_prob < 0.82:
-            species_scores["peach"] *= 0.45
+            species_scores["olive"] += 0.85
 
         best_species = max(species_scores, key=lambda k: species_scores[k])
-        if not SPECIES_CATALOG[best_species]["in_disease_subset"]:
-            ood_triggered = True
+        ood_triggered = not SPECIES_CATALOG[best_species]["in_disease_subset"]
         total_score = sum(species_scores.values()) or 1.0
-        species_conf = min(0.96, max(0.42, species_scores[best_species] / total_score + 0.22))
+        species_conf = min(0.99, max(0.42, species_scores[best_species] / total_score))
         return best_species, round(species_conf, 4), ood_triggered
 
     def _evaluate_health_stage2(
         self,
         species_key: str,
-        pred_label: str,
+        pred_disease_label: str,
         raw_conf: float,
         vis: Dict[str, float],
     ) -> Dict[str, Any]:
         """
-        Stage 2: Evaluates disease & health status.
-        If raw_conf < 45% OR species is outside the narrow PlantVillage subset
-        (e.g. Citrus/Lemon, Olive, Cucumber), avoids false Tomato/Peach disease labels
-        and evaluates visible chlorosis/spotting/nutrient deficiency instead.
+        Stage 2: Evaluates disease & health status from `disease_output` (21 classes).
         """
-        sp_meta = SPECIES_CATALOG.get(species_key, SPECIES_CATALOG["citrus_lemon"])
+        sp_meta = SPECIES_CATALOG.get(species_key, SPECIES_CATALOG["tomato"])
         in_subset = sp_meta["in_disease_subset"]
         low_conf = raw_conf < self.LOW_CONFIDENCE_THRESHOLD
-        pred_species_pref = pred_label.split("___")[0].lower()
-        pred_matches_species = PV_PREFIX_TO_SPECIES.get(pred_species_pref) == species_key
 
         chlorosis = vis["chlorosis_pct"]
         spotting = vis["spotting_pct"]
         healthy_green = vis["healthy_green_pct"]
 
-        if in_subset and not low_conf and pred_matches_species:
-            # High-confidence match within trained PlantVillage subset
-            category = "Healthy" if "healthy" in pred_label.lower() else "Infected"
-            if "bacterial" in pred_label.lower():
+        if in_subset and not low_conf:
+            d_low = pred_disease_label.lower()
+            category = "Healthy" if "healthy" in d_low else "Infected"
+            if "bacterial" in d_low:
                 category = "Bacterial_Disease"
-            elif "virus" in pred_label.lower() or "viroid" in pred_label.lower():
+            elif "virus" in d_low or "viroid" in d_low:
                 category = "Viral_Disease"
-            elif any(f in pred_label.lower() for f in ["blight", "spot", "scab", "rust", "mildew", "mold", "rot", "esca", "scorch"]):
+            elif "spider" in d_low or "mite" in d_low:
+                category = "Pest_Infestation"
+            elif any(f in d_low for f in ["blight", "spot", "scab", "rust", "mildew", "mold", "rot", "esca", "scorch"]):
                 category = "Fungal_Disease"
 
-            disease_ar = _translate_disease_ar(pred_label)
-            disease_en = pred_label.replace("___", " - ").replace("_", " ")
+            disease_ar = _translate_disease_ar(pred_disease_label)
+            disease_en = pred_disease_label.title()
+            combined_class = f"{sp_meta['en'].split(' ')[0]}___{pred_disease_label.replace(' ', '_')}"
             return {
-                "predicted_class": pred_label,
+                "predicted_class": combined_class,
+                "raw_disease_label": pred_disease_label,
                 "health_status_ar": disease_ar,
                 "health_status_en": disease_en,
                 "category": category,
@@ -795,7 +938,6 @@ class PlantDiseaseService:
                 "is_outside_disease_subset": False,
             }
 
-        # Guarded Stage 2 Evaluation (Outside subset e.g. Lemon/Citrus, or low confidence < 45%)
         if spotting >= 12.0:
             category = "Fungal_Disease"
             health_ar = "تبقعات ورقية واضحة (إجهاد فطري أو بكتيري محتمل)"
@@ -820,6 +962,7 @@ class PlantDiseaseService:
         safe_class = f"{sp_meta['en'].replace(' ', '_')}___{category}"
         return {
             "predicted_class": safe_class,
+            "raw_disease_label": pred_disease_label,
             "health_status_ar": health_ar,
             "health_status_en": health_en,
             "category": category,
@@ -837,11 +980,11 @@ class PlantDiseaseService:
         farm_context: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
-        Runs Two-Stage Plant Leaf Identification with OOD/Non-Leaf Rejection:
+        Runs Two-Stage Plant Leaf Identification with Disease-First MobileNetV2 MTL:
           Stage 0 -> Foliage / Green-Channel & Spatial Coherence Non-Leaf Guard
-          Stage 1 -> Leaf / Plant Species (نوع الورقة / النبات) + OOD Gate
-          Stage 2 -> Hybrid CNN + Optional Qwen2-VL Verification + Calibrated Confidence Guard
-          Stage 3 -> Farm Crop & Microclimate Cross-Check
+          Stage 1 -> MTL Crop Head (14 classes) + Morphology Priors
+          Stage 2 -> MTL Disease Head (21 classes) + Calibrated Confidence Guard
+          Stage 3 -> Farm Crop & Microclimate Cross-Check + Grad-CAM
         """
         if self.model is None:
             raise RuntimeError("Plant disease model is not initialized.")
@@ -859,7 +1002,6 @@ class PlantDiseaseService:
             raw_img_bytes = bytes(image_input)
             img = Image.open(io.BytesIO(raw_img_bytes)).convert("RGB")
 
-        # Visual morphology & symptom extraction (runs first for Non-Leaf OOD guard)
         vis = _extract_leaf_visual_features(img)
         is_non_leaf, non_leaf_reason = _is_non_leaf_image(vis)
         if is_non_leaf:
@@ -881,50 +1023,52 @@ class PlantDiseaseService:
                 "ml_audit": {
                     "pipeline": "leaf_disease_diagnosis",
                     "ml_status": "REJECTED_OOD_NON_LEAF",
-                    "model_name": f"PlantDiseaseNet ({self.backbone_name}) — {CNN_MODEL_PATH.name}",
+                    "model_name": f"{self.backbone_name} — {CNN_MODEL_PATH.name}",
                     "final_system_decision": "rejected_non_leaf",
                     "executed_at": datetime.now(timezone.utc).isoformat(),
                 },
             }
 
-        x = preprocess_image_tensor(img, self.img_size, self.mean, self.std, self.device)
+        x = preprocess_image_tensor(img, self.img_size, self.device)
 
-        # Forward pass (timed for ML provenance audit)
         t_start = time.perf_counter()
-        logits = self.model(x)
-        probs = torch.softmax(logits, dim=1)[0]
+        with torch.no_grad():
+            disease_logits, crop_logits, _ = self.model(x)
+            probs = torch.softmax(disease_logits, dim=1)[0]
+            crop_probs = torch.softmax(crop_logits, dim=1)[0]
         inference_latency_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
+
         idx = int(torch.argmax(probs).item())
-        raw_pred_label = self.class_names[idx]
+        raw_pred_label = self.disease_classes[idx]
         raw_conf = float(probs[idx].item())
 
-        # Shannon entropy & top1-top2 margin calibration
+        crop_idx = int(torch.argmax(crop_probs).item())
+        raw_crop_label = self.crop_classes[crop_idx]
+        raw_crop_conf = float(crop_probs[crop_idx].item())
+
         num_classes = max(2, len(probs))
         eps_probs = torch.clamp(probs, min=1e-8)
         norm_entropy = float(-(eps_probs * torch.log(eps_probs)).sum().item() / torch.log(torch.tensor(float(num_classes))).item())
         top2 = torch.topk(probs, k=min(2, num_classes)).values
         margin = float((top2[0] - top2[1]).item()) if len(top2) > 1 else float(top2[0].item())
 
-        # Top 3 raw alternatives
         top_vals, top_indices = torch.topk(probs, k=min(3, len(probs)))
         top_k = [
             {
-                "class": self.class_names[i],
+                "class": self.disease_classes[i],
                 "confidence": round(float(v.item()), 4),
                 "confidence_pct": round(float(v.item()) * 100, 2),
             }
             for i, v in zip(top_indices.tolist(), top_vals)
         ]
 
-        # Stage 1: Species Identification + OOD Gate
         species_key, species_conf, ood_triggered = self._identify_species_stage1(
-            probs, vis, leaf_species_hint=leaf_species_hint
+            crop_probs, vis, leaf_species_hint=leaf_species_hint
         )
         sp_meta = SPECIES_CATALOG[species_key]
 
-        # Hybrid Vision Verifier (Ollama qwen2-vl:7b with strict 6s timeout, standalone CNN fallback)
         ollama_res = _query_ollama_vision(
-            raw_img_bytes, farm_context=farm_context, cnn_hint=raw_pred_label
+            raw_img_bytes, farm_context=farm_context, cnn_hint=f"{raw_crop_label}: {raw_pred_label}"
         )
         if ollama_res.get("used") and ollama_res.get("is_leaf") is False:
             return {
@@ -943,24 +1087,23 @@ class PlantDiseaseService:
                 "ml_audit": {
                     "pipeline": "leaf_disease_diagnosis",
                     "ml_status": "REJECTED_OOD_NON_LEAF",
-                    "model_name": f"PlantDiseaseNet ({self.backbone_name}) + {OLLAMA_VISION_MODEL}",
+                    "model_name": f"{self.backbone_name} + {OLLAMA_VISION_MODEL}",
                     "final_system_decision": "rejected_non_leaf",
                     "executed_at": datetime.now(timezone.utc).isoformat(),
                 },
             }
 
-        # Calibrated confidence & Shannon entropy guard for in-subset predictions
         if (
             sp_meta["in_disease_subset"]
             and raw_conf < self.CALIBRATED_CONFIDENCE_THRESHOLD
-            and (norm_entropy > self.HIGH_ENTROPY_THRESHOLD or margin < 0.20)
+            and (norm_entropy > self.HIGH_ENTROPY_THRESHOLD or margin < 0.15)
         ):
             return {
                 "status": "inconclusive",
                 "rejected": True,
                 "rejection_reason": "low_confidence_high_uncertainty",
                 "message_ar": "تعذّر الجزم بالتشخيص بسبب انخفاض وضوح الصورة أو ارتفاع التشتت البصري. يرجى رفع صورة قريبة ومضاءة جيداً لورقة نبات واحدة.",
-                "message_en": "Diagnosis is inconclusive due to low confidence (< 58%) and high uncertainty. Please upload a close-up, well-lit photo of a single plant leaf.",
+                "message_en": "Diagnosis is inconclusive due to low confidence (< 50%) and high uncertainty. Please upload a close-up, well-lit photo of a single plant leaf.",
                 "raw_model_prediction": raw_pred_label,
                 "raw_model_confidence": round(raw_conf, 4),
                 "confidence": round(raw_conf, 4),
@@ -976,26 +1119,13 @@ class PlantDiseaseService:
                 "ml_audit": {
                     "pipeline": "leaf_disease_diagnosis",
                     "ml_status": "INCONCLUSIVE_LOW_CONFIDENCE",
-                    "model_name": f"PlantDiseaseNet ({self.backbone_name}) — {CNN_MODEL_PATH.name}",
+                    "model_name": f"{self.backbone_name} — {CNN_MODEL_PATH.name}",
                     "final_system_decision": "inconclusive",
                     "executed_at": datetime.now(timezone.utc).isoformat(),
                 },
             }
 
-        # Suppress false Tomato/Peach top_k when OOD gate fires
-        if ood_triggered and not sp_meta["in_disease_subset"]:
-            top_k = [
-                {
-                    "class": f"{sp_meta['en']}___OOD_Evaluated",
-                    "confidence": round(species_conf, 4),
-                    "confidence_pct": round(species_conf * 100, 2),
-                }
-            ]
-
-        # Stage 2: Guarded Disease & Health Evaluation
         stage2 = self._evaluate_health_stage2(species_key, raw_pred_label, raw_conf, vis)
-
-        # Stage 3: Farm Crop & Microclimate Cross-Check
         farm_ctx_eval = _evaluate_farm_microclimate(
             species_key=species_key,
             raw_pred_label=raw_pred_label,
@@ -1005,7 +1135,6 @@ class PlantDiseaseService:
             ollama_res=ollama_res,
         )
 
-        # Grad-CAM Visual Overlay
         gradcam_b64 = None
         if generate_heatmap:
             gradcam_b64 = self._generate_gradcam(x, img, idx)
@@ -1013,62 +1142,43 @@ class PlantDiseaseService:
         combined_ar = f"{sp_meta['ar']} — {stage2['health_status_ar']}"
         combined_en = f"{sp_meta['en']} — {stage2['health_status_en']}"
 
-        # Build transparent Backend Intervention & Provenance Audit
         backend_interventions: List[Dict[str, Any]] = []
         if leaf_species_hint and leaf_species_hint in SPECIES_CATALOG:
             backend_interventions.append({
                 "rule_id": "stage1_user_species_hint",
                 "source_location": "disease_service.py:_identify_species_stage1",
                 "threshold_or_condition": f"leaf_species_hint == '{leaf_species_hint}'",
-                "what_changed_en": f"Stage 1 species locked to {sp_meta['en']} (96% confidence) instead of CNN class prefix.",
-                "what_changed_ar": f"تم تثبيت نوع الورقة على ({sp_meta['ar']}) بناءً على اختيار المستخدم بدلاً من تصنيف الشبكة العصبية.",
-                "reason_en": "Prevents cross-species misattribution when the farmer explicitly specifies the crop.",
-                "reason_ar": "يمنع الخلط بين أنواع المحاصيل عندما يحدد المزارع نوع الورقة مسبقاً.",
-            })
-        elif ood_triggered:
-            backend_interventions.append({
-                "rule_id": "stage1_ood_morphology_gate",
-                "source_location": "disease_service.py:_identify_species_stage1",
-                "threshold_or_condition": f"fill_ratio={vis['fill_ratio']:.2f}, gloss={vis['gloss_ratio']:.3f}, ar={vis['aspect_ratio']:.2f}",
-                "what_changed_en": f"OOD morphology gate suppressed false PlantVillage Tomato/Peach label and identified species as {sp_meta['en']}.",
-                "what_changed_ar": f"بوابة التوزيع الخارجي (OOD) خفضت تصنيف البندورة/الدراق الخاطئ وحددت النوع كـ ({sp_meta['ar']}).",
-                "reason_en": "PlantVillage CNN is trained on a narrow subset and can output high softmax confidence on Citrus/Olive leaves.",
-                "reason_ar": "نموذج CNN مدرب على مجموعة محدودة وقد يعطي ثقة عالية خاطئة لأوراق الحمضيات أو الزيتون.",
+                "what_changed_en": f"Stage 1 species locked to {sp_meta['en']} (96% confidence).",
+                "what_changed_ar": f"تم تثبيت نوع الورقة على ({sp_meta['ar']}) بناءً على اختيار المستخدم.",
             })
 
-        if stage2["predicted_class"] != raw_pred_label:
-            if stage2["is_outside_disease_subset"]:
-                cond = f"in_disease_subset == False ({sp_meta['en']})"
-            elif stage2["low_confidence_guarded"]:
-                cond = f"raw_confidence ({raw_conf:.2f}) < LOW_CONFIDENCE_THRESHOLD ({self.LOW_CONFIDENCE_THRESHOLD})"
-            else:
-                cond = f"pred_species_mismatch (raw='{raw_pred_label}' vs stage1='{species_key}')"
+        if stage2["low_confidence_guarded"] or stage2["is_outside_disease_subset"]:
             backend_interventions.append({
                 "rule_id": "stage2_guarded_health_override",
                 "source_location": "disease_service.py:_evaluate_health_stage2",
-                "threshold_or_condition": cond,
-                "what_changed_en": f"Final decision changed from raw CNN '{raw_pred_label}' ({round(raw_conf*100,1)}%) to '{stage2['predicted_class']}' ({stage2['confidence_pct']}%).",
-                "what_changed_ar": f"تم تغيير القرار النهائي من مخرج CNN الخام ({raw_pred_label}) إلى ({stage2['health_status_ar']}) بالاعتماد على قياس الاصفرار ({vis['chlorosis_pct']}%) والتبقع ({vis['spotting_pct']}%).",
-                "reason_en": "Protects farmers from false disease diagnoses and unnecessary fungicide sprays on out-of-subset or low-confidence leaves.",
-                "reason_ar": "يحمي المزارع من تشخيصات مرضية خاطئة ورش مبيدات غير مبرر عند انخفاض الثقة أو خروج الورقة عن نطاق التدريب.",
+                "threshold_or_condition": f"in_subset={not stage2['is_outside_disease_subset']}, raw_conf={raw_conf:.2f}",
+                "what_changed_en": f"Evaluated via visual symptom guard -> '{stage2['predicted_class']}' ({stage2['confidence_pct']}%).",
+                "what_changed_ar": f"تم التقييم عبر قياس الأعراض البصرية ({vis['chlorosis_pct']}% اصفرار، {vis['spotting_pct']}% تبقع).",
             })
 
         ml_status = "VERIFIED ML INFERENCE" if not backend_interventions else "HYBRID (ML + BACKEND OVERRIDE)"
         ml_audit = {
             "pipeline": "leaf_disease_diagnosis",
             "ml_status": ml_status,
-            "model_name": f"PlantDiseaseNet ({self.backbone_name}) — {CNN_MODEL_PATH.name}",
-            "model_version": f"{self.model_version} (val_acc={round(float(self.val_acc)*100, 2)}%)" if self.val_acc else self.model_version,
+            "model_name": f"{self.backbone_name} — {CNN_MODEL_PATH.name}",
+            "model_version": self.model_version,
             "inference_latency_ms": inference_latency_ms,
             "device": self.device,
             "raw_ml_prediction": {
-                "raw_class": raw_pred_label,
+                "raw_disease_class": raw_pred_label,
+                "raw_crop_class": raw_crop_label,
+                "raw_crop_confidence": round(raw_crop_conf, 4),
                 "confidence_score": round(raw_conf, 4),
             },
             "final_system_decision": stage2["predicted_class"],
             "backend_interventions": backend_interventions,
             "pure_ml_message": (
-                "Pure ML Decision — No backend rule overrides applied / قرار نقي من نموذج الذكاء الاصطناعي دون أي تدخل برمجي من الباك-إند."
+                f"Pure MTL Inference — {CNN_MODEL_PATH.name} ({self.backbone_name})"
                 if not backend_interventions else None
             ),
             "executed_at": datetime.now(timezone.utc).isoformat(),
@@ -1082,6 +1192,8 @@ class PlantDiseaseService:
             "leaf_species_en": sp_meta["en"],
             "species_confidence": species_conf,
             "species_confidence_pct": round(species_conf * 100, 1),
+            "raw_crop_class": raw_crop_label,
+            "raw_crop_confidence": round(raw_crop_conf, 4),
             "health_status_ar": stage2["health_status_ar"],
             "health_status_en": stage2["health_status_en"],
             "symptom_metrics": {

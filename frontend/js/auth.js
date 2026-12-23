@@ -91,6 +91,43 @@ async function register(data){
   throw new Error('Invalid register response');
 }
 
+async function loginWithGoogle(credential,role='farmer'){
+  clear();
+  const res=await API.post(API.EP.auth_google,{credential,role});
+  if(res&&res.user&&res.token){
+    const u=Object.assign({},res.user,{token:res.token});
+    set(u);
+    location.replace(HOME[u.role]||'index.html');
+    return u;
+  }
+  throw new Error('Invalid Google login response');
+}
+
+async function startGoogleOAuth(role='farmer'){
+  const cfg=await API.get(API.EP.auth_google_config);
+  if(cfg&&cfg.oauth_code_flow_enabled){
+    const url=(API.CONFIG.apiBase||'')+API.EP.auth_google_login+'?role='+encodeURIComponent(role||'farmer');
+    window.location.href=url;
+    return {redirected:true};
+  }
+  if(cfg&&cfg.enabled&&cfg.client_id&&window.google&&window.google.accounts&&window.google.accounts.id){
+    window.google.accounts.id.initialize({
+      client_id:cfg.client_id,
+      callback:async resp=>{
+        if(resp&&resp.credential){
+          await loginWithGoogle(resp.credential,role||'farmer');
+        }
+      }
+    });
+    window.google.accounts.id.prompt();
+    return {prompted:true};
+  }
+  const isAr=window.I18N&&window.I18N.lang==='ar';
+  throw new Error(isAr
+    ?'تسجيل الدخول عبر Google غير متاح حالياً على الخادم.'
+    :'Google sign-in is currently unavailable on this server.');
+}
+
 async function logout(){
   try{
     await API.post(API.EP.auth_logout,{});
@@ -140,6 +177,6 @@ async function verifyLiveSession(expectedRole){
   }
 }
 
-window.Auth={ROLES,HOME,get,set,clear,login,register,logout,guard,verifyLiveSession};
+window.Auth={ROLES,HOME,get,set,clear,login,register,loginWithGoogle,startGoogleOAuth,logout,guard,verifyLiveSession};
 })();
 

@@ -4,9 +4,12 @@ Smart Agriculture & Drought Forecasting Web Platform
 Strict Wiring & Pass-Through Architecture
 """
 
+import base64
+import json
 import os
+import tempfile
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 from dotenv import load_dotenv
 
 # ==============================================================================
@@ -35,29 +38,104 @@ APP_DESCRIPTION = (
 # SECURITY & AUTHENTICATION SECRETS (Loaded from .env)
 # ==============================================================================
 DEFAULT_ADMIN_PASSWORD = os.getenv("DEFAULT_ADMIN_PASSWORD", "Admin@JordanEye2026!")
-SESSION_SECRET_KEY = os.getenv("SESSION_SECRET_KEY", "je_sec_key_2026_jordan_eye_local_hmac")
+_DEV_SESSION_FALLBACK = "je_sec_key_2026_jordan_eye_local_hmac"
+SESSION_SECRET = os.getenv(
+    "SESSION_SECRET",
+    os.getenv("SESSION_SECRET_KEY", _DEV_SESSION_FALLBACK)
+)
+SESSION_SECRET_KEY = SESSION_SECRET
+
+# Google OAuth 2.0 Configuration (Loaded strictly from .env)
+GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "").strip()
+GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "").strip()
+GOOGLE_REDIRECT_URI = os.getenv("GOOGLE_REDIRECT_URI", "").strip()
 
 # ==============================================================================
 # WEB PLATFORM & CORS CONFIGURATION
 # ==============================================================================
-CORS_ORIGINS: List[str] = [
+_DEFAULT_CORS_ORIGINS: List[str] = [
+    "https://jordans-eye.fly.dev",
     "http://localhost:3000",
     "http://localhost:5173",
+    "http://localhost:8000",
     "http://localhost:8080",
     "http://127.0.0.1:3000",
     "http://127.0.0.1:5173",
+    "http://127.0.0.1:8000",
     "http://127.0.0.1:8080",
-    "*"  # Configurable in production
 ]
+_EXTRA_CORS_ORIGINS: List[str] = [
+    origin.strip()
+    for origin in os.getenv("CORS_EXTRA_ORIGINS", "").split(",")
+    if origin.strip()
+]
+CORS_ORIGINS: List[str] = list(dict.fromkeys(_DEFAULT_CORS_ORIGINS + _EXTRA_CORS_ORIGINS))
+
+# ==============================================================================
+# GOOGLE EARTH ENGINE (GEE) KEY RESOLUTION (Fly.io B64 Secret + Local Key File)
+# ==============================================================================
+GEE_KEY_FILE = os.getenv("GEE_KEY_FILE", "").strip()
+
+
+def get_gee_key_path() -> Optional[str]:
+    """
+    Resolves the Google Earth Engine service account JSON key path.
+    - On Fly.io: decodes GEE_KEY_JSON_B64 from environment variables into a
+      temporary JSON file and returns its path.
+    - Locally: falls back to GEE_KEY_FILE (or GOOGLE_APPLICATION_CREDENTIALS).
+    """
+    key_b64 = os.getenv("GEE_KEY_JSON_B64", "").strip()
+    if key_b64:
+        try:
+            decoded = base64.b64decode(key_b64)
+            json.loads(decoded.decode("utf-8"))
+            tmp_path = Path(tempfile.gettempdir()) / "jordans_eye_gee_key.json"
+            if not tmp_path.exists() or tmp_path.read_bytes() != decoded:
+                tmp_path.write_bytes(decoded)
+                try:
+                    os.chmod(tmp_path, 0o600)
+                except OSError:
+                    pass
+            return str(tmp_path)
+        except Exception as exc:
+            raise ValueError(f"Invalid GEE_KEY_JSON_B64 environment variable: {exc}") from exc
+
+    local_key = (
+        os.getenv("GEE_KEY_FILE", "").strip()
+        or GEE_KEY_FILE
+        or os.getenv("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
+    )
+    if not local_key:
+        return None
+    p = Path(local_key)
+    if p.exists():
+        return str(p)
+    rel = PROJECT_ROOT / local_key
+    if rel.exists():
+        return str(rel)
+    return local_key
+
+
+def normalize_database_url(url: str) -> str:
+    """Normalizes Fly.io/Heroku postgres:// URLs to SQLAlchemy-compatible postgresql://."""
+    cleaned = (url or "").strip()
+    if cleaned.startswith("postgres://"):
+        return "postgresql://" + cleaned[len("postgres://"):]
+    return cleaned
+
 
 # ==============================================================================
 # DATABASE CONFIGURATION (PostgreSQL 7-Table Schema)
 # ==============================================================================
-POSTGRES_URL = os.getenv(
-    "POSTGRES_URL",
-    "postgresql://postgres:123456@localhost:5432/jordans_eye_db"
+POSTGRES_URL = normalize_database_url(
+    os.getenv(
+        "POSTGRES_URL",
+        "postgresql://postgres:123456@localhost:5432/jordans_eye_db"
+    )
 )
-DATABASE_URL = os.getenv("DATABASE_URL", POSTGRES_URL)
+DATABASE_URL = normalize_database_url(
+    os.getenv("DATABASE_URL") or POSTGRES_URL
+)
 
 DB_POOL_SIZE = int(os.getenv("DB_POOL_SIZE", "10"))
 DB_MAX_OVERFLOW = int(os.getenv("DB_MAX_OVERFLOW", "20"))
@@ -84,14 +162,15 @@ def resolve_file(candidates: List[Path], fallback_name: str) -> Path:
     return candidates[0]
 
 DROUGHT_ARTIFACT_CANDIDATES = [
-    PROJECT_ROOT / "models" / "drought_forecaster_v2.joblib",
-    PROJECT_ROOT / "drought_forecaster_v2.joblib",
-    BACKEND_DIR / "models" / "drought_forecaster_v2.joblib",
-    Path("drought_forecaster_v2.joblib"),
+    PROJECT_ROOT / "models" / "jordans_eye_v5pro_gee_30d_all12.joblib",
+    PROJECT_ROOT / "jordans_eye_v5pro_gee_30d_all12.joblib",
+    BACKEND_DIR / "models" / "jordans_eye_v5pro_gee_30d_all12.joblib",
+    Path("jordans_eye_v5pro_gee_30d_all12.joblib"),
 ]
-DROUGHT_ARTIFACT_PATH = resolve_file(DROUGHT_ARTIFACT_CANDIDATES, "drought_forecaster_v2.joblib")
-DROUGHT_ARTIFACT_NAME = "drought_forecaster_v2.joblib"
-DROUGHT_ARCHITECTURE_NAME = "MultiFamily_Stacking_NNLS_MIDAS"
+DROUGHT_ARTIFACT_PATH = resolve_file(DROUGHT_ARTIFACT_CANDIDATES, "jordans_eye_v5pro_gee_30d_all12.joblib")
+DROUGHT_ARTIFACT_NAME = "jordans_eye_v5pro_gee_30d_all12.joblib"
+DROUGHT_VERSION = "v5pro_causal_gee_30d_all12"
+DROUGHT_ARCHITECTURE_NAME = "HybridOrdinalDualPipelineV5Pro (v5-Pro Causal GEE)"
 
 CSV_DIR_CANDIDATES = [
     PROJECT_ROOT / "datasets" / "Jordans_Eye_12Gov_Data-20261211T175201Z-1-001" / "Jordans_Eye_12Gov_Data",
@@ -108,14 +187,19 @@ CSV_DATA_CANDIDATES = [
 CSV_PIXEL_DATA_PATH = resolve_file(CSV_DATA_CANDIDATES, "Jordans_Eye_12Gov_Data")
 
 CNN_MODEL_CANDIDATES = [
-    PROJECT_ROOT / "models" / "plant_disease_model.pt",
-    PROJECT_ROOT / "models" / "best_model.pt",
-    PROJECT_ROOT.parent / "best_model.pt",
-    PROJECT_ROOT / "plant_disease_model.pt",
-    BACKEND_DIR / "models" / "best_model.pt",
-    Path("best_model.pt"),
+    PROJECT_ROOT / "models" / "plant_disease_first_best.keras",
+    PROJECT_ROOT / "plant_disease_first_best.keras",
+    BACKEND_DIR / "models" / "plant_disease_first_best.keras",
+    Path("plant_disease_first_best.keras"),
 ]
-CNN_MODEL_PATH = resolve_file(CNN_MODEL_CANDIDATES, "best_model.pt")
+CNN_MODEL_PATH = resolve_file(CNN_MODEL_CANDIDATES, "plant_disease_first_best.keras")
+PLANT_CLASS_MAPPINGS_PATH = resolve_file(
+    [
+        PROJECT_ROOT / "models" / "class_mappings.json",
+        BACKEND_DIR / "models" / "class_mappings.json",
+    ],
+    "class_mappings.json",
+)
 
 # ==============================================================================
 # DOMAIN REGIONAL METADATA (12 Governorates / 24 Environmental Zones)

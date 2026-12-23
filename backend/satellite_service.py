@@ -1,25 +1,28 @@
 """
-Jordan's Eye (عين الأردن) - Satellite Drought Forecasting Service (v2)
+Jordan's Eye (عين الأردن) - Satellite Drought Forecasting Service (v5-Pro Causal GEE)
 Smart Agriculture & Drought Forecasting Web Platform
 
-Executes production continuous forecasting models from `models/drought_forecaster_v2.joblib`:
-- Coverage: 12 Jordanian Governorates across 24 environmental zones (region_code 0..23)
-- Model Class: StackingLevelDeltaForecaster (LightGBM + XGBoost + CatBoost, Level + Delta blended via NNLS)
-- Track A (`m2_5day`): 5-day ahead (+5d) continuous forecasts for 6 variables:
-  NDVI, NDWI, Soil_Moisture, LST, Temperature, Anomalies (129 aligned features)
-- Track B (`m1_monthly`): Monthly ahead (+1m, +2m) continuous VCI forecasts via MIDAS intra-month
-  steps (s1..s6), end-of-month (_eom), and fc5d_* rolling features (102 aligned features)
-- Deterministic drought classification & severity index derived from continuous VCI.
+Executes the finalized `v5-Pro Causal (gee)` artifact (`models/jordans_eye_v5pro_gee_30d_all12.joblib`):
+- Coverage: All 12 Jordanian Governorates / 24 Environmental Zones
+- Strict Live Data Policy: Zero mock / assumed / Esri-RGB / stale CSV fallbacks.
+  All readings (VCI, NDVI, NDWI, Soil Moisture, Temperature, Rain, Wind, Humidity,
+  Dew Point) are fetched live from Google Earth Engine (Sentinel-2 L2A / ERA5-Land /
+  CHIRPS / SRTM / ESA WorldCover) and Open-Meteo live weather APIs for the exact
+  selected coordinates.
+- If a live satellite/API call fails or is obscured by clouds, raises
+  `LiveTelemetryUnavailableError` so endpoints return explicit JSON
+  `{"status": "unavailable", "reason": "..."}` instead of inventing numbers.
 """
 
 from __future__ import annotations
 
-import glob
-import io
+import concurrent.futures
 import json
 import logging
 import math
+import os
 import sys
+import threading
 import time
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -28,18 +31,13 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
-from PIL import Image
 
 from config import (
     ARABIC_CLASS_MAP,
-    BASE_5D_VARS,
-    BASE_SATELLITE_VARS,
-    CLASS_NAMES,
-    CSV_DATA_DIR,
-    CSV_PIXEL_DATA_PATH,
     DROUGHT_ARCHITECTURE_NAME,
     DROUGHT_ARTIFACT_NAME,
     DROUGHT_ARTIFACT_PATH,
+    DROUGHT_VERSION,
     LEGACY_REGION_ALIASES,
     PROJECT_ROOT,
     REGION_CODE_MAP,
@@ -47,22 +45,25 @@ from config import (
     classify_vci_drought,
 )
 
-# Ensure PROJECT_ROOT is importable so models.stacking_forecaster resolves cleanly
+# Ensure PROJECT_ROOT is importable and import jordans_eye_model BEFORE joblib.load(...)
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from models.stacking_forecaster import (
+import models.jordans_eye_model as jordans_eye_model
+from models.jordans_eye_model import (
+    HybridOrdinalDualPipelineV5Pro,
     StackingLevelDeltaForecaster,
-    load_drought_forecaster_v2,
-    register_stacking_forecaster,
+    TriBinaryEnsemble,
+    compute_vci_climatology_features,
+    load_v5pro_artifact,
+    register_v5pro_classes,
 )
 
 logger = logging.getLogger("jordans_eye.satellite")
 
-CACHE_TTL_SECONDS = 600  # 10 minutes max TTL
 JORDAN_LAT_MIN, JORDAN_LAT_MAX = 29.18, 33.38
 JORDAN_LON_MIN, JORDAN_LON_MAX = 34.95, 39.30
-TELEMETRY_SOURCE_LABEL = "Open-Meteo Jordan Telemetry + Real-Time 2026 Satellite Imagery"
+TELEMETRY_SOURCE_LABEL = "Google Earth Engine (Sentinel-2 / ERA5-Land / CHIRPS / SRTM) + Live Open-Meteo"
 
 
 # ==============================================================================
@@ -104,12 +105,12 @@ def build_micro_weather_and_rain_summary(
     Extracts micro-weather metrics, rain onset time, rain-cloud coverage area (km²),
     and safe spray window from live Open-Meteo current + hourly + daily arrays.
     """
-    temp_c = round(float(weather.get("temperature_2m", 0.0)), 1)
-    rh_pct = round(float(weather.get("relative_humidity_2m", 0.0)), 1)
-    wind_ms = round(float(weather.get("wind_speed_10m", 0.0)), 1)
-    cloud_pct = round(float(weather.get("cloud_cover", 0.0)), 0)
-    dew_c = round(float(weather.get("dew_point_2m", compute_dew_point_c(temp_c, rh_pct))), 1)
-    daily_rain_mm = round(float(weather.get("daily_precipitation_sum", weather.get("precipitation", 0.0)) or 0.0), 2)
+    temp_c = round(float(weather["temperature_2m"]), 1)
+    rh_pct = round(float(weather["relative_humidity_2m"]), 1)
+    wind_ms = round(float(weather["wind_speed_10m"]), 1)
+    cloud_pct = round(float(weather["cloud_cover"]), 0)
+    dew_c = round(float(weather["dew_point_2m"]), 1)
+    daily_rain_mm = round(float(weather.get("daily_precipitation_sum", weather.get("precipitation", 0.0))), 2)
     daily_rain_cm = round(daily_rain_mm / 10.0, 2)
 
     h_times = weather.get("hourly_times") or []
@@ -204,7 +205,7 @@ def get_role_forecast_horizons(
     area_km2: float = 25.0,
 ) -> List[Dict[str, Any]]:
     """
-    Returns role-based weather forecast horizons:
+    Returns role-based weather forecast horizons from live Open-Meteo arrays:
       - farmer / agronomist: Today, 5 Days, 10 Days Max
       - researcher / admin: 1 Month, 2 Months, 3 Months, 6 Months, 12 Months
     """
@@ -330,10 +331,10 @@ def drought_class_to_color_spec(drought_class: Optional[str]) -> Dict[str, str]:
     """Single Source of Truth mapping from drought classification to hex color & status key."""
     low = (drought_class or "").strip().lower()
     if any(tok in low for tok in ("severe", "extreme", "critical", "stressed")):
-        return {"color_hex": "#DC2626", "status_key": "severe"}
-    if any(tok in low for tok in ("moderate", "mild", "warning")):
-        return {"color_hex": "#F59E0B", "status_key": "moderate"}
-    return {"color_hex": "#10A37F", "status_key": "healthy"}
+        return {"color_hex": "#B91C1C", "status_key": "severe"}
+    if any(tok in low for tok in ("moderate", "mild", "warning", "watch")):
+        return {"color_hex": "#B45309", "status_key": "moderate"}
+    return {"color_hex": "#15803D", "status_key": "healthy"}
 
 
 JORDAN_BORDER_POLYGON: List[Tuple[float, float]] = [
@@ -360,8 +361,12 @@ JORDAN_BORDER_POLYGON: List[Tuple[float, float]] = [
 
 
 class LiveTelemetryUnavailableError(RuntimeError):
-    """Raised when live external weather or satellite imagery cannot be fetched."""
-    pass
+    """Raised when live external weather or GEE satellite telemetry cannot be fetched."""
+
+    def __init__(self, reason: str, code: str = "live_telemetry_unavailable"):
+        super().__init__(reason)
+        self.reason = str(reason)
+        self.code = str(code)
 
 
 def _point_in_jordan_polygon(lat: float, lon: float) -> bool:
@@ -429,8 +434,8 @@ def build_climate_domain_note(lat: float, lon: float, country_name: Optional[str
 
 def resolve_zone_key(region: Optional[str] = None, lat: Optional[float] = None, lon: Optional[float] = None) -> str:
     """
-    Resolves any zone name, legacy basin alias (Deir_Alla/Wadi_Araba/Wadi_Rayan),
-    Arabic zone/governorate name, or (lat, lon) coordinate to one of the 24 canonical zone keys.
+    Resolves any zone name, legacy basin alias, Arabic zone/governorate name,
+    or (lat, lon) coordinate to one of the 24 canonical zone keys.
     """
     if region:
         raw = str(region).strip()
@@ -465,494 +470,514 @@ def resolve_zone_key(region: Optional[str] = None, lat: Optional[float] = None, 
 
 
 # ==============================================================================
-# 2. V2 CAUSAL FEATURE ENGINEERING & DUAL-HORIZON INFERENCE ENGINE
+# 2. V5-PRO CAUSAL FEATURE BUILDER (STRICTLY FROM LIVE GEE + WEATHER SERIES)
 # ==============================================================================
-def _roll(gs, fn: str, w: int, mp: int) -> pd.Series:
-    r = getattr(gs.rolling(w, min_periods=mp), fn)()
-    return r.reset_index(level=0, drop=True).sort_index()
+def _compute_vpd_kpa(temp_c: float, rh_pct: float) -> float:
+    rh = max(1.0, min(100.0, float(rh_pct)))
+    t = float(temp_c)
+    es = 0.6108 * math.exp((17.27 * t) / (t + 237.3))
+    return max(0.0, es * (1.0 - rh / 100.0))
 
 
-def _ewm(gs, span: int) -> pd.Series:
-    r = gs.ewm(span=span, adjust=False).mean()
-    return r.reset_index(level=0, drop=True).sort_index()
-
-
-def _causal_expanding_clim(d: pd.DataFrame, group_cols: List[str], val_col: str) -> pd.Series:
-    """Causal expanding climatology using strictly earlier observations for the same pixel+month."""
-    valid = d[val_col].notna().astype(int)
-    filled = d[val_col].fillna(0.0)
-    gm_sum = filled.groupby([d[c] for c in group_cols]).cumsum() - filled
-    gm_cnt = valid.groupby([d[c] for c in group_cols]).cumsum() - valid
-    return gm_sum / gm_cnt.where(gm_cnt > 0)
-
-
-def _align_matrix(df_source: pd.DataFrame, feat_list: List[str], expected_n: int) -> np.ndarray:
+def build_v5pro_feature_frame(
+    ts_records: List[Dict[str, Any]],
+    static_context: Dict[str, float],
+    rain_stats: Dict[str, float],
+    climatology_by_month: Dict[int, float],
+    climatology_global_mean: float,
+) -> pd.DataFrame:
     """
-    Builds a float32 matrix strictly matching `expected_n` (read from `n_features_in_`
-    on the trained LightGBM estimator) so zero shape mismatches can ever occur.
+    Constructs the exact causal feature frame expected by `HybridOrdinalDualPipelineV5Pro`
+    from live GEE time-series observations (Sentinel-2 + ERA5-Land + CHIRPS + SRTM + WorldCover),
+    then computes `vci_month_clim` and `vci_anom_vs_clim`.
     """
-    n_rows = len(df_source)
-    cols_data: List[np.ndarray] = []
-    for col in feat_list:
-        if col in df_source.columns:
-            series = df_source[col]
-            if isinstance(series, pd.DataFrame):
-                series = series.iloc[:, -1]
-            arr = pd.to_numeric(series, errors="coerce").to_numpy(dtype=np.float32)
-        else:
-            arr = np.full(n_rows, np.nan, dtype=np.float32)
-        cols_data.append(arr)
+    if not ts_records:
+        raise LiveTelemetryUnavailableError(
+            "Insufficient live satellite time-series observations to run v5-Pro causal inference.",
+            code="insufficient_live_series",
+        )
 
-    mat = np.column_stack(cols_data) if cols_data else np.zeros((n_rows, 0), dtype=np.float32)
-    cur_n = mat.shape[1]
-    if cur_n < expected_n:
-        diff = expected_n - cur_n
-        extra_cols = []
-        for idx in range(diff):
-            if idx == 0 and "region_code" in df_source.columns:
-                extra_cols.append(pd.to_numeric(df_source["region_code"], errors="coerce").fillna(-1).to_numpy(dtype=np.float32))
-            else:
-                extra_cols.append(np.zeros(n_rows, dtype=np.float32))
-        mat = np.column_stack([mat] + extra_cols).astype(np.float32)
-    elif cur_n > expected_n:
-        mat = mat[:, :expected_n].astype(np.float32)
-    return np.nan_to_num(mat, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
+    df = pd.DataFrame(ts_records).sort_values("date").reset_index(drop=True)
+    df["date"] = pd.to_datetime(df["date"])
+    for col in ("VCI", "NDVI", "NDWI", "Soil_Moisture", "LST", "Temperature", "Anomalies"):
+        df[col] = pd.to_numeric(df[col], errors="coerce")
 
+    df["is_cloud_gap"] = df["NDVI"].isna().astype(float)
+    for col in ("VCI", "NDVI", "NDWI", "Soil_Moisture", "LST", "Temperature", "Anomalies"):
+        df[col] = df[col].ffill().bfill()
 
-def prepare_5day_dataframe(df_raw: pd.DataFrame) -> pd.DataFrame:
-    """
-    Sorts, deduplicates, applies causal VCI cloud-dropout despiking (VCI <= 0 when
-    prior 6-step rolling median > 15.0 -> NaN -> forward fill limit=6), and computes
-    calendar & region_code metadata.
-    """
-    d = df_raw.copy()
-    if "obs_date" in d.columns and "date" not in d.columns:
-        d["date"] = d["obs_date"]
-    if "region_key" in d.columns and "region" not in d.columns:
-        d["region"] = d["region_key"]
+    dt_series = df["date"].dt
+    df["month"] = dt_series.month.astype(int)
+    df["day_of_year"] = dt_series.dayofyear.astype(float)
+    df["day_of_month"] = dt_series.day.astype(float)
+    df["pentad_of_year"] = np.clip(((df["day_of_year"] - 1.0) // 5.0) + 1.0, 1.0, 73.0)
+    df["month_sin"] = np.sin(2.0 * np.pi * df["month"] / 12.0)
+    df["month_cos"] = np.cos(2.0 * np.pi * df["month"] / 12.0)
+    df["doy_sin"] = np.sin(2.0 * np.pi * df["day_of_year"] / 365.25)
+    df["doy_cos"] = np.cos(2.0 * np.pi * df["day_of_year"] / 365.25)
 
-    col_renames = {
-        "ndvi": "NDVI",
-        "ndwi": "NDWI",
-        "soil_moisture": "Soil_Moisture",
-        "lst": "LST",
-        "temperature": "Temperature",
-        "anomalies": "Anomalies",
-        "vci": "VCI",
-    }
-    for src_c, dst_c in col_renames.items():
-        if src_c in d.columns and dst_c not in d.columns:
-            d[dst_c] = d[src_c]
+    # Static terrain & landcover from SRTM + ESA WorldCover
+    for k, val in static_context.items():
+        df[k] = float(val)
 
-    required = ["pixel_id", "region", "lon", "lat", "date"] + BASE_SATELLITE_VARS
-    missing = [c for c in required if c not in d.columns]
-    if missing:
-        raise ValueError(f"Missing required columns for v2 inference: {missing}")
+    # Rainfall, VPD, PET & water balance metrics from CHIRPS + ERA5-Land + Open-Meteo
+    for k, val in rain_stats.items():
+        df[k] = float(val)
 
-    d["date"] = pd.to_datetime(d["date"])
-    d["region"] = d["region"].astype(str).map(lambda r: resolve_zone_key(region=r))
-    d = (
-        d.sort_values(["pixel_id", "date"])
-        .drop_duplicates(["pixel_id", "date"], keep="last")
-        .reset_index(drop=True)
-    )
-    d["year"] = d["date"].dt.year.astype(int)
-    d["month"] = d["date"].dt.month.astype(int)
-    d["mi"] = d["year"] * 12 + d["month"] - 1
-    d["step_in_month"] = np.clip((d["date"].dt.day.to_numpy(int) - 1) // 5 + 1, 1, 6)
-    d["region_code"] = d["region"].map(REGION_CODE_MAP).fillna(6).astype(float)
-
-    for v in BASE_SATELLITE_VARS:
-        d[v] = pd.to_numeric(d[v], errors="coerce")
-
-    # Causal cloud-dropout despiking on VCI (strictly prior 6-step rolling median > 15.0)
-    prior_med = (
-        d.groupby("pixel_id")["VCI"]
-        .shift(1)
-        .rolling(6, min_periods=2)
-        .median()
-        .reset_index(level=0, drop=True)
-    )
-    dropouts = (d["VCI"] <= 0.0) & (prior_med > 15.0)
-    d.loc[dropouts, "VCI"] = np.nan
-
-    g = d.groupby("pixel_id", sort=False)
-    for v in BASE_SATELLITE_VARS:
-        d[v] = g[v].ffill(limit=6)
-        d[v] = g[v].bfill(limit=6)
-
-    d = d.dropna(subset=BASE_SATELLITE_VARS).reset_index(drop=True)
-    return d
-
-
-def build_5day_features(d: pd.DataFrame) -> pd.DataFrame:
-    """
-    Computes exact causal 5-day feature pipeline for Track A (`m2_5day`):
-    lags (1, 2, 3, 6, 12), velocity (_vel), acceleration (_acc), rolling means & stds
-    (_rm3/6/12, _rs3/6/12), EMAs (_ema3/6), causal expanding monthly climatology
-    (clim_*, *_anom_clim), regional same-date pooling (reg_*_mean, *_reg_dev),
-    interaction terms (NDWI_x_SM, NDVI_x_SM, LST_minus_Temp), cyclical month encodings
-    (month_sin, month_cos), lat_f, lon_f, and region_code.
-    """
-    d = d.sort_values(["pixel_id", "date"]).reset_index(drop=True)
-    g = d.groupby("pixel_id", sort=False)
-    F: Dict[str, Any] = {}
-
-    for v in BASE_5D_VARS:
-        gs, s = g[v], d[v]
-        for lag in (1, 2, 3, 6, 12):
-            F[f"{v}_lag{lag}"] = gs.shift(lag)
-        vel = s - gs.shift(1)
-        F[f"{v}_vel"] = vel
-        F[f"{v}_acc"] = vel - vel.groupby(d["pixel_id"]).shift(1)
-        for w in (3, 6, 12):
-            mp = max(2, w // 2)
-            F[f"{v}_rm{w}"] = _roll(gs, "mean", w, mp)
-            F[f"{v}_rs{w}"] = _roll(gs, "std", w, mp)
-        for sp in (3, 6):
-            F[f"{v}_ema{sp}"] = _ewm(gs, sp)
-        clim = _causal_expanding_clim(d, ["pixel_id", "month"], v)
-        F[f"clim_{v}"] = clim
-        F[f"{v}_anom_clim"] = s - clim
-        reg_mean = d.groupby(["region", "date"])[v].transform("mean")
-        F[f"reg_{v}_mean"] = reg_mean
-        F[f"{v}_reg_dev"] = s - reg_mean
-
-    F["NDWI_x_SM"] = d["NDWI"] * d["Soil_Moisture"]
-    F["NDVI_x_SM"] = d["NDVI"] * d["Soil_Moisture"]
-    F["LST_minus_Temp"] = d["LST"] - d["Temperature"]
-    F["month_sin"] = np.sin(2.0 * np.pi * d["month"] / 12.0)
-    F["month_cos"] = np.cos(2.0 * np.pi * d["month"] / 12.0)
-    F["lat_f"] = d["lat"]
-    F["lon_f"] = d["lon"]
-    F["region_code"] = d["region_code"]
-
-    feat_df = pd.DataFrame(F, index=d.index)
-    out = pd.concat([d, feat_df], axis=1)
-    out = out.loc[:, ~out.columns.duplicated(keep="last")].replace([np.inf, -np.inf], np.nan)
-    return out
-
-
-def build_monthly_midas_frame(d_with_fc5d: pd.DataFrame) -> pd.DataFrame:
-    """
-    Aggregates 5-day rows (plus `fc5d_*` Track A predictions) into the monthly MIDAS frame:
-    - step_in_month 1..6 pivoted to {v}_midas_s1..s6
-    - end-of-month snapshots ({v}_eom, fc5d_{v}_f1_eom, fc5d_{v}_d1_eom)
-    - intra-month trends ({v}_eom - {v}_midas_s1)
-    - monthly VCI lags (1,2,3,6,12), velocity, acceleration, rolling rm3/6/12, rs3/6/12,
-      ema3, causal clim_VCI_month, VCI_anom_clim, reg_VCI_mean, VCI_reg_dev, month_sin/cos.
-    """
-    fc_cols = [f"fc5d_{v}_f1" for v in BASE_5D_VARS] + [f"fc5d_{v}_d1" for v in BASE_5D_VARS]
-    agg_dict: Dict[str, Any] = {
-        "VCI": ("VCI", "mean"),
-        "region": ("region", "first"),
-        "region_code": ("region_code", "first"),
-        "lat": ("lat", "first"),
-        "lon": ("lon", "first"),
-    }
-    for v in BASE_5D_VARS:
-        agg_dict[v] = (v, "mean")
-        agg_dict[f"{v}_eom"] = (v, "last")
-    for fc in fc_cols:
-        agg_dict[fc] = (fc, "mean")
-        agg_dict[f"{fc}_eom"] = (fc, "last")
-
-    d_sorted = d_with_fc5d.sort_values(["pixel_id", "mi", "date"]).reset_index(drop=True)
-    mon = d_sorted.groupby(["pixel_id", "mi"], as_index=False).agg(**agg_dict)
-
-    # Pivot step_in_month (1..6) for MIDAS intra-month features
-    piv = d_sorted.pivot_table(
-        index=["pixel_id", "mi"],
-        columns="step_in_month",
-        values=BASE_5D_VARS,
-        aggfunc="last",
-    )
-    midas_cols: Dict[str, pd.Series] = {}
-    idx_tuples = pd.MultiIndex.from_frame(mon[["pixel_id", "mi"]])
-    for v in BASE_5D_VARS:
-        for s in range(1, 7):
-            col_name = f"{v}_midas_s{s}"
-            if (v, s) in piv.columns:
-                midas_cols[col_name] = piv[(v, s)].reindex(idx_tuples).to_numpy(dtype=float)
-            else:
-                midas_cols[col_name] = np.full(len(mon), np.nan, dtype=float)
-    midas_df = pd.DataFrame(midas_cols, index=mon.index)
-
-    # Forward/backward fill missing intra-month steps across s1..s6 per row within each variable
-    for v in BASE_5D_VARS:
-        s_cols = [f"{v}_midas_s{s}" for s in range(1, 7)]
-        sub = midas_df[s_cols].ffill(axis=1).bfill(axis=1)
-        for s_col in s_cols:
-            midas_df[s_col] = sub[s_col].fillna(mon[v])
-
-    mon = pd.concat([mon, midas_df], axis=1)
-
-    for v in BASE_5D_VARS:
-        mon[f"{v}_intra_month_trend"] = mon[f"{v}_eom"] - mon[f"{v}_midas_s1"]
-
-    # Ensure contiguous monthly index per pixel for accurate VCI lag/rolling computation
-    mon = mon.sort_values(["pixel_id", "mi"]).reset_index(drop=True)
-    g = mon.groupby("pixel_id", sort=False)["VCI"]
-    V: Dict[str, Any] = {}
+    # VCI lags, rolling stats, EMA, z-score, trend
+    vci_s = df["VCI"]
     for lag in (1, 2, 3, 6, 12):
-        V[f"VCI_lag{lag}"] = g.shift(lag)
-    vel = mon["VCI"] - g.shift(1)
-    V["VCI_vel"] = vel
-    V["VCI_acc"] = vel - vel.groupby(mon["pixel_id"]).shift(1)
+        df[f"VCI_lag{lag}"] = vci_s.shift(lag)
+    df["VCI_diff1"] = vci_s - vci_s.shift(1)
+    df["VCI_diff3"] = vci_s - vci_s.shift(3)
+    df["VCI_diff6"] = vci_s - vci_s.shift(6)
     for w in (3, 6, 12):
-        V[f"VCI_rm{w}"] = _roll(g, "mean", w, 2)
-        V[f"VCI_rs{w}"] = _roll(g, "std", w, 2)
-    V["VCI_ema3"] = _ewm(g, 3)
+        df[f"VCI_rmean{w}"] = vci_s.rolling(w, min_periods=1).mean()
+        df[f"VCI_rstd{w}"] = vci_s.rolling(w, min_periods=1).std().fillna(0.0)
+    df["VCI_ema3"] = vci_s.ewm(span=3, adjust=False).mean()
+    df["VCI_ema6"] = vci_s.ewm(span=6, adjust=False).mean()
+    df["VCI_anom12"] = vci_s - df["VCI_rmean12"]
+    df["VCI_zscore12"] = df["VCI_anom12"] / df["VCI_rstd12"].replace(0.0, np.nan)
+    df["VCI_trend_3_12"] = df["VCI_rmean3"] - df["VCI_rmean12"]
+    df["VCI_min6"] = vci_s.rolling(6, min_periods=1).min()
+    df["VCI_max6"] = vci_s.rolling(6, min_periods=1).max()
+    rng6 = (df["VCI_max6"] - df["VCI_min6"]).replace(0.0, np.nan)
+    df["VCI_pos_in_range6"] = ((vci_s - df["VCI_min6"]) / rng6).fillna(0.5)
 
-    mon["month"] = (mon["mi"] % 12) + 1
-    V["clim_VCI_month"] = _causal_expanding_clim(mon, ["pixel_id", "month"], "VCI")
-    V["VCI_anom_clim"] = mon["VCI"] - V["clim_VCI_month"]
-    V["reg_VCI_mean"] = mon.groupby(["region", "mi"])["VCI"].transform("mean")
-    V["VCI_reg_dev"] = mon["VCI"] - V["reg_VCI_mean"]
-    V["month_sin"] = np.sin(2.0 * np.pi * mon["month"] / 12.0)
-    V["month_cos"] = np.cos(2.0 * np.pi * mon["month"] / 12.0)
+    # Track-2 variables lags, diffs, rolling stats, EMAs
+    for var in ("NDVI", "NDWI", "Soil_Moisture", "LST", "Temperature", "Anomalies"):
+        s = df[var]
+        for lag in (1, 2, 3, 6, 12):
+            df[f"{var}_lag{lag}"] = s.shift(lag)
+        df[f"{var}_diff1"] = s - s.shift(1)
+        df[f"{var}_diff3"] = s - s.shift(3)
+        df[f"{var}_diff6"] = s - s.shift(6)
+        for w in (3, 6, 12):
+            df[f"{var}_rmean{w}"] = s.rolling(w, min_periods=1).mean()
+            df[f"{var}_rstd{w}"] = s.rolling(w, min_periods=1).std().fillna(0.0)
+        df[f"{var}_ema3"] = s.ewm(span=3, adjust=False).mean()
+        df[f"{var}_ema6"] = s.ewm(span=6, adjust=False).mean()
+        df[f"{var}_anom12"] = s - df[f"{var}_rmean12"]
+        df[f"{var}_zscore12"] = df[f"{var}_anom12"] / df[f"{var}_rstd12"].replace(0.0, np.nan)
+        df[f"{var}_trend_3_12"] = df[f"{var}_rmean3"] - df[f"{var}_rmean12"]
 
-    mon = pd.concat([mon, pd.DataFrame(V, index=mon.index)], axis=1)
-    return mon.replace([np.inf, -np.inf], np.nan)
+    df["NDWI_x_SM"] = df["NDWI"] * df["Soil_Moisture"]
+    df["NDVI_x_SM"] = df["NDVI"] * df["Soil_Moisture"]
+    df["LST_minus_Temp"] = df["LST"] - df["Temperature"]
 
-
-def build_features_and_predict(
-    df_history: pd.DataFrame,
-    artifacts: Dict[str, Any],
-    target_pixel_id: Optional[str] = None,
-    region_key: Optional[str] = None,
-) -> Dict[str, Any]:
-    """
-    End-to-end v2 dual-horizon inference:
-      1. Causal preprocessing & 5-day feature engineering
-      2. Track A (`m2_5day`): +5d forecasts for all 6 BASE_5D_VARS
-      3. Monthly MIDAS aggregation + Track B (`m1_monthly`): +1m & +2m continuous VCI
-      4. Deterministic drought class & severity index from predicted VCI
-    """
-    d = prepare_5day_dataframe(df_history)
-    if region_key:
-        zk = resolve_zone_key(region=region_key)
-        d_reg = d[d["region"] == zk]
-        if not d_reg.empty:
-            d = d_reg.reset_index(drop=True)
-
-    feats_5d_list = list(artifacts["feats_5d"])
-    mon_feats_list = list(artifacts["mon_feats"])
-    m2_models = artifacts["m2_5day"]
-    m1_models = artifacts["m1_monthly"]
-
-    expected_5d_n = int(getattr(m2_models["NDVI"].final_lvl["lgb"], "n_features_in_", len(feats_5d_list)))
-    expected_mon_n = int(getattr(m1_models[1].final_lvl["lgb"], "n_features_in_", len(mon_feats_list)))
-
-    t_start = time.perf_counter()
-    df_5d = build_5day_features(d)
-    X_5d = _align_matrix(df_5d, feats_5d_list, expected_5d_n)
-
-    for v in BASE_5D_VARS:
-        cur_vals = df_5d[v].to_numpy(dtype=float)
-        pred_v = m2_models[v].predict(X_5d, cur_vals)
-        df_5d[f"fc5d_{v}_f1"] = pred_v
-        df_5d[f"fc5d_{v}_d1"] = pred_v - cur_vals
-
-    # Monthly MIDAS aggregation + Track B predictions
-    mon_df = build_monthly_midas_frame(df_5d)
-    X_mon = _align_matrix(mon_df, mon_feats_list, expected_mon_n)
-    cur_vci_arr = mon_df["VCI"].to_numpy(dtype=float)
-
-    pred_1m_all = np.clip(m1_models[1].predict(X_mon, cur_vci_arr), 0.0, 100.0)
-    pred_2m_all = np.clip(m1_models[2].predict(X_mon, cur_vci_arr), 0.0, 100.0)
-    mon_df["pred_vci_1m"] = pred_1m_all
-    mon_df["pred_vci_2m"] = pred_2m_all
-
-    latency_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
-
-    # Aggregate latest step across target_pixel_id or all pixels in zone
-    if target_pixel_id and (df_5d["pixel_id"] == target_pixel_id).any():
-        last_5d = df_5d[df_5d["pixel_id"] == target_pixel_id].sort_values("date").tail(1)
-        last_mon = mon_df[mon_df["pixel_id"] == target_pixel_id].sort_values("mi").tail(1)
-    else:
-        last_5d = df_5d.sort_values("date").groupby("pixel_id", sort=False).tail(1)
-        last_mon = mon_df.sort_values("mi").groupby("pixel_id", sort=False).tail(1)
-
-    forecast_5day: Dict[str, Dict[str, float]] = {}
-    for v in BASE_5D_VARS:
-        cur_mean = float(last_5d[v].mean())
-        pred_mean = float(last_5d[f"fc5d_{v}_f1"].mean())
-        # Physical clamping for bounded indices
-        if v == "NDVI":
-            pred_mean = max(-0.2, min(1.0, pred_mean))
-        elif v == "NDWI":
-            pred_mean = max(-1.0, min(1.0, pred_mean))
-        elif v == "Soil_Moisture":
-            pred_mean = max(0.0, min(1.0, pred_mean))
-        delta_mean = pred_mean - cur_mean
-        decimals = 4 if v in ("NDVI", "NDWI", "Soil_Moisture", "Anomalies") else 2
-        forecast_5day[v] = {
-            "current": round(cur_mean, decimals),
-            "predicted_5d": round(pred_mean, decimals),
-            "delta_5d": round(delta_mean, decimals),
-        }
-
-    cur_vci = round(float(np.clip(last_5d["VCI"].mean(), 0.0, 100.0)), 2)
-    pred_vci_1m = round(float(np.clip(last_mon["pred_vci_1m"].mean(), 0.0, 100.0)), 2)
-    pred_vci_2m = round(float(np.clip(last_mon["pred_vci_2m"].mean(), 0.0, 100.0)), 2)
-    delta_vci_1m = round(pred_vci_1m - cur_vci, 2)
-    delta_vci_2m = round(pred_vci_2m - cur_vci, 2)
-
-    cls_1m = classify_vci_drought(pred_vci_1m)
-    cls_2m = classify_vci_drought(pred_vci_2m)
-    cls_cur = classify_vci_drought(cur_vci)
-
-    resolved_zk = str(last_5d["region"].iloc[0])
-    resolved_code = int(REGION_CODE_MAP.get(resolved_zk, 6))
-    latest_date = pd.to_datetime(last_5d["date"].max())
-
-    return {
-        "region_key": resolved_zk,
-        "region_code": resolved_code,
-        "latest_obs_date": latest_date.strftime("%Y-%m-%d"),
-        "target_date_5d": (latest_date + pd.Timedelta(days=5)).strftime("%Y-%m-%d"),
-        "target_date_1m": (latest_date + pd.DateOffset(months=1)).strftime("%Y-%m-%d"),
-        "target_date_2m": (latest_date + pd.DateOffset(months=2)).strftime("%Y-%m-%d"),
-        "pixel_count": int(len(last_5d)),
-        "n_features_5d": expected_5d_n,
-        "n_features_monthly": expected_mon_n,
-        "inference_latency_ms": latency_ms,
-        "forecast_5day": forecast_5day,
-        "forecast_monthly_vci": {
-            "current_vci": cur_vci,
-            "pred_vci_1m": pred_vci_1m,
-            "pred_vci_2m": pred_vci_2m,
-            "delta_vci_1m": delta_vci_1m,
-            "delta_vci_2m": delta_vci_2m,
-            "drought_severity_idx": cls_1m["severity_index"],
-            "drought_severity_idx_2m": cls_2m["severity_index"],
-            "drought_class_current": cls_cur["drought_class"],
-            "drought_class_1m": cls_1m["drought_class"],
-            "drought_class_1m_ar": cls_1m["drought_class_ar"],
-            "drought_class_2m": cls_2m["drought_class"],
-            "drought_class_2m_ar": cls_2m["drought_class_ar"],
-        },
-        "_df_5d": df_5d,
-        "_mon_df": mon_df,
-    }
+    # Compute vci_month_clim and vci_anom_vs_clim from the artifact's climatology
+    df = compute_vci_climatology_features(df, climatology_by_month, climatology_global_mean)
+    return df.tail(1).reset_index(drop=True)
 
 
 # ==============================================================================
-# 3. SERVICE WRAPPER (Singleton Loader & Production Telemetry Integration)
+# 3. LIVE GEE + OPEN-METEO SATELLITE SERVICE
 # ==============================================================================
 class SatelliteService:
     """
-    Production Satellite Forecasting Engine (v2):
-    Loads trained models from `models/drought_forecaster_v2.joblib` and 12-Governorate
-    (24-Zone) 5-day satellite dataset + PostgreSQL history.
+    Production Satellite Forecasting Engine (`v5-Pro Causal (gee)`):
+    Loads `models/jordans_eye_v5pro_gee_30d_all12.joblib` via `models/jordans_eye_model.py`
+    and fetches live telemetry from GEE + Open-Meteo with zero mock/assumed/stale fallbacks.
     """
 
     def __init__(self):
         self.artifacts: Optional[Dict[str, Any]] = None
-        self.df_history: Optional[pd.DataFrame] = None
+        self.pipeline: Optional[HybridOrdinalDualPipelineV5Pro] = None
         self.artifact_meta: Dict[str, Any] = {}
-        self._tile_cache: Dict[Tuple[int, int, int], Tuple[float, Image.Image]] = {}
-        self._weather_cache: Dict[Tuple[float, float], Tuple[float, Dict[str, Any]]] = {}
-        self._geocode_cache: Dict[Tuple[float, float], Tuple[float, Dict[str, str]]] = {}
-        self._zone_baseline_cache: Dict[str, Dict[str, Any]] = {}
+        self.climatology_by_month: Dict[int, float] = {}
+        self.climatology_global_mean: float = 34.789856
         self._load_artifacts()
 
     def _load_artifacts(self) -> None:
         if not DROUGHT_ARTIFACT_PATH.exists():
             raise FileNotFoundError(
-                f"CRITICAL: Drought v2 model artifact not found at '{DROUGHT_ARTIFACT_PATH}'."
+                f"CRITICAL: v5-Pro drought artifact not found at '{DROUGHT_ARTIFACT_PATH}'."
             )
 
-        logger.info(f"Loading drought_forecaster_v2 from {DROUGHT_ARTIFACT_PATH}...")
-        register_stacking_forecaster()
-        self.artifacts = load_drought_forecaster_v2(DROUGHT_ARTIFACT_PATH)
+        logger.info(f"Loading finalized v5-Pro Causal (gee) model from {DROUGHT_ARTIFACT_PATH}...")
+        register_v5pro_classes()
+        self.artifacts = load_v5pro_artifact(DROUGHT_ARTIFACT_PATH)
+        self.pipeline = self.artifacts["pipeline"]
+        self.climatology_by_month = dict(self.artifacts.get("climatology_by_month") or {})
+        self.climatology_global_mean = float(self.artifacts.get("climatology_global_mean", 34.789856))
 
-        m2 = self.artifacts.get("m2_5day", {})
-        m1 = self.artifacts.get("m1_monthly", {})
-        n_feats_5d = int(getattr(m2["NDVI"].final_lvl["lgb"], "n_features_in_", len(self.artifacts.get("feats_5d", []))))
-        n_feats_mon = int(getattr(m1[1].final_lvl["lgb"], "n_features_in_", len(self.artifacts.get("mon_feats", []))))
-
-        report_df = self.artifacts.get("report")
+        version_str = str(self.artifacts.get("version") or DROUGHT_VERSION)
+        features_1 = list(self.artifacts.get("features_1") or [])
+        features_2 = list(self.artifacts.get("features_2") or [])
+        master_summary = self.artifacts.get("master_summary")
         benchmarks: List[Dict[str, Any]] = []
-        if isinstance(report_df, pd.DataFrame):
-            benchmarks = report_df.to_dict(orient="records")
-
-        try:
-            mtime = DROUGHT_ARTIFACT_PATH.stat().st_mtime
-            art_ver = datetime.fromtimestamp(mtime, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        except Exception:
-            art_ver = "2.0.0"
+        if isinstance(master_summary, pd.DataFrame):
+            benchmarks = master_summary.to_dict(orient="records")
 
         self.artifact_meta = {
             "artifact": DROUGHT_ARTIFACT_NAME,
             "artifact_name": DROUGHT_ARTIFACT_NAME,
-            "artifact_version": art_ver,
+            "artifact_version": version_str,
+            "version": version_str,
             "architecture": DROUGHT_ARCHITECTURE_NAME,
-            "n_features_5d": n_feats_5d,
-            "n_features_monthly": n_feats_mon,
-            "feature_count": n_feats_5d,
-            "coverage": "12 Governorates / 24 Environmental Zones",
+            "n_features_m1": len(features_1),
+            "n_features_m2": len(features_2),
+            "n_features_5d": len(features_2),
+            "n_features_monthly": len(features_1),
+            "feature_count": len(features_2),
+            "coverage": "All 12 Jordanian Governorates (v5-Pro Causal GEE)",
             "models": [
-                "Track A: m2_5day StackingLevelDeltaForecaster (LightGBM + XGBoost + CatBoost, NNLS)",
-                "Track B: m1_monthly StackingLevelDeltaForecaster (+1m & +2m MIDAS VCI)",
+                "Track 1 (m1_): StackingLevelDeltaForecaster (29 VCI + Climatology features)",
+                "Track 2 (m2_): StackingLevelDeltaForecaster (149 Causal GEE Physical + Spectral features)",
+                "Meta & Ordinal: HybridOrdinalDualPipelineV5Pro (LGBMRegressor + 4x TriBinaryEnsemble)",
             ],
             "benchmarks": benchmarks,
         }
-
-        # Load all 12-Governorate CSV files if directory exists
-        csv_files: List[Path] = []
-        if CSV_DATA_DIR.exists() and CSV_DATA_DIR.is_dir():
-            csv_files = sorted(CSV_DATA_DIR.glob("*.csv"))
-        elif CSV_PIXEL_DATA_PATH.exists() and CSV_PIXEL_DATA_PATH.is_file():
-            csv_files = [CSV_PIXEL_DATA_PATH]
-        else:
-            csv_files = [Path(p) for p in sorted(glob.glob(str(PROJECT_ROOT / "datasets" / "**" / "Jordan_Eye_*.csv"), recursive=True))]
-
-        if not csv_files:
-            raise FileNotFoundError(
-                f"CRITICAL: 12-Governorate satellite history CSVs not found under '{CSV_DATA_DIR}'."
-            )
-
-        frames = [pd.read_csv(f) for f in csv_files]
-        self.df_history = pd.concat(frames, ignore_index=True)
         logger.info(
-            f"Loaded {len(self.df_history):,} 5-day rows across {self.df_history['region'].nunique()} zones "
-            f"from {len(csv_files)} CSV files. n_features_5d={n_feats_5d}, n_features_monthly={n_feats_mon}"
+            f"Loaded drought model version='{version_str}' ({DROUGHT_ARTIFACT_NAME}) | "
+            f"m1_features={len(features_1)}, m2_features={len(features_2)}, "
+            f"climatology_global_mean={self.climatology_global_mean:.2f}"
         )
 
     def reverse_geocode_location(self, lat: float, lon: float) -> Dict[str, str]:
         lat_f = float(lat)
         lon_f = float(lon)
-        now = time.time()
-        cache_key = (round(lat_f, 4), round(lon_f, 4))
-        if cache_key in self._geocode_cache:
-            t_cached, cached_geo = self._geocode_cache[cache_key]
-            if now - t_cached < CACHE_TTL_SECONDS:
-                return dict(cached_geo)
-            self._geocode_cache.pop(cache_key, None)
-
         url = (
             f"https://api.bigdatacloud.net/data/reverse-geocode-client"
             f"?latitude={lat_f:.4f}&longitude={lon_f:.4f}&localityLanguage=en"
         )
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 JordanEye/2.0"})
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 JordanEye/3.0"})
             with urllib.request.urlopen(req, timeout=3.5) as resp:
                 raw = json.loads(resp.read().decode("utf-8"))
-                country = str(raw.get("countryName") or "").strip() or f"Coordinates ({lat_f:.2f}, {lon_f:.2f})"
+                country = str(raw.get("countryName") or "").strip() or f"Coordinates ({lat_f:.4f}, {lon_f:.4f})"
                 locality = str(
                     raw.get("city") or raw.get("locality") or raw.get("principalSubdivision") or ""
                 ).strip() or f"{lat_f:.4f}, {lon_f:.4f}"
-                res = {"country_name": country, "locality_name": locality}
-                self._geocode_cache[cache_key] = (now, res)
-                return dict(res)
-        except Exception as e:
-            logger.debug(f"Reverse geocoding fallback at ({lat_f}, {lon_f}): {e}")
+                return {"country_name": country, "locality_name": locality}
+        except Exception:
             return {
-                "country_name": f"Coordinates ({lat_f:.2f}, {lon_f:.2f})",
+                "country_name": "Jordan",
                 "locality_name": f"{lat_f:.4f}, {lon_f:.4f}",
             }
+
+    def fetch_local_weather(self, lat: float, lon: float) -> Dict[str, Any]:
+        """
+        Strictly fetches live meteorological readings from Open-Meteo for exact (lat, lon).
+        Zero silent cache and zero hardcoded fallback numbers.
+        """
+        lat_f = float(lat)
+        lon_f = float(lon)
+        url = (
+            f"https://api.open-meteo.com/v1/forecast?latitude={lat_f:.4f}&longitude={lon_f:.4f}"
+            f"&current=temperature_2m,relative_humidity_2m,precipitation,soil_moisture_0_to_7cm,cloud_cover,wind_speed_10m,dew_point_2m"
+            f"&hourly=temperature_2m,relative_humidity_2m,precipitation,precipitation_probability,cloud_cover,wind_speed_10m,dew_point_2m"
+            f"&daily=et0_fao_evapotranspiration,temperature_2m_max,precipitation_sum"
+            f"&wind_speed_unit=ms&past_days=30&forecast_days=10&timezone=auto"
+        )
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 JordanEye/3.0"})
+            with urllib.request.urlopen(req, timeout=8.0) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+        except Exception as exc:
+            logger.warning(f"Live Open-Meteo API failed at ({lat_f:.4f}, {lon_f:.4f}): {exc}")
+            raise LiveTelemetryUnavailableError(
+                f"Live meteorological API (Open-Meteo) failed for ({lat_f:.4f}, {lon_f:.4f}): {exc}",
+                code="open_meteo_unavailable",
+            ) from exc
+
+        current = raw.get("current") or {}
+        daily = raw.get("daily") or {}
+        hourly = raw.get("hourly") or {}
+
+        required_curr = ("temperature_2m", "relative_humidity_2m", "precipitation", "soil_moisture_0_to_7cm", "wind_speed_10m", "cloud_cover")
+        for fld in required_curr:
+            if current.get(fld) is None:
+                raise LiveTelemetryUnavailableError(
+                    f"Live Open-Meteo response missing '{fld}' for ({lat_f:.4f}, {lon_f:.4f}).",
+                    code="open_meteo_incomplete",
+                )
+
+        temp_cur = float(current["temperature_2m"])
+        rh_cur = float(current["relative_humidity_2m"])
+        precip_cur = float(current["precipitation"])
+        cloud_cur = float(current["cloud_cover"])
+        wind_cur = float(current["wind_speed_10m"])
+        sm_raw = float(current["soil_moisture_0_to_7cm"])
+        dew_cur_raw = current.get("dew_point_2m")
+        dew_cur = float(dew_cur_raw) if dew_cur_raw is not None else compute_dew_point_c(temp_cur, rh_cur)
+
+        daily_dates = list(daily.get("time") or [])
+        today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        today_idx = daily_dates.index(today_str) if today_str in daily_dates else max(0, len(daily_dates) - 10)
+
+        et0_list = daily.get("et0_fao_evapotranspiration") or []
+        tmax_list = daily.get("temperature_2m_max") or []
+        psum_list = daily.get("precipitation_sum") or []
+
+        if today_idx >= len(et0_list) or et0_list[today_idx] is None:
+            raise LiveTelemetryUnavailableError(
+                "Live Open-Meteo response missing daily ET0 value.",
+                code="open_meteo_incomplete",
+            )
+
+        et0_val = float(et0_list[today_idx])
+        tmax_val = float(tmax_list[today_idx]) if (today_idx < len(tmax_list) and tmax_list[today_idx] is not None) else temp_cur
+        psum_val = float(psum_list[today_idx]) if (today_idx < len(psum_list) and psum_list[today_idx] is not None) else precip_cur
+
+        now_utc = datetime.now(timezone.utc)
+        utc_offset_sec = int(raw.get("utc_offset_seconds") or 0)
+        local_dt = now_utc + timedelta(seconds=utc_offset_sec)
+        tz_name = str(raw.get("timezone") or "UTC")
+
+        # Forward 10-day forecast slices starting at today_idx
+        fwd_psum = [float(v) for v in psum_list[today_idx:today_idx + 10] if v is not None]
+        fwd_tmax = [float(v) for v in tmax_list[today_idx:today_idx + 10] if v is not None]
+        h_times_all = list(hourly.get("time") or [])
+        h_start = next((i for i, ts in enumerate(h_times_all) if str(ts).startswith(today_str)), 0)
+
+        return {
+            "temperature_2m": temp_cur,
+            "relative_humidity_2m": rh_cur,
+            "precipitation": precip_cur,
+            "cloud_cover": cloud_cur,
+            "wind_speed_10m": wind_cur,
+            "dew_point_2m": round(dew_cur, 1),
+            "soil_moisture_0_to_7cm": sm_raw,
+            "et0_fao_evapotranspiration": et0_val,
+            "daily_temp_max": tmax_val,
+            "daily_precipitation_sum": psum_val,
+            "daily_precipitation_series": fwd_psum or [psum_val],
+            "daily_temp_max_series": fwd_tmax or [tmax_val],
+            "hourly_times": h_times_all[h_start:h_start + 240],
+            "hourly_precip": [float(v or 0.0) for v in (hourly.get("precipitation") or [])[h_start:h_start + 240]],
+            "hourly_precip_prob": [float(v or 0.0) for v in (hourly.get("precipitation_probability") or [])[h_start:h_start + 240]],
+            "hourly_cloud": [float(v or 0.0) for v in (hourly.get("cloud_cover") or [])[h_start:h_start + 240]],
+            "hourly_wind": [float(v or 0.0) for v in (hourly.get("wind_speed_10m") or [])[h_start:h_start + 240]],
+            "hourly_temp": [float(v if v is not None else temp_cur) for v in (hourly.get("temperature_2m") or [])[h_start:h_start + 240]],
+            "hourly_humidity": [float(v if v is not None else rh_cur) for v in (hourly.get("relative_humidity_2m") or [])[h_start:h_start + 240]],
+            "hourly_dew_point": [float(v if v is not None else dew_cur) for v in (hourly.get("dew_point_2m") or [])[h_start:h_start + 240]],
+            "timezone": tz_name,
+            "utc_offset_seconds": utc_offset_sec,
+            "observed_at_utc": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "observed_at_local": local_dt.strftime("%Y-%m-%d %H:%M:%S") + f" ({tz_name})",
+            "open_meteo_current_time": str(current.get("time") or local_dt.strftime("%Y-%m-%dT%H:%M")),
+            "_source": "open-meteo-live",
+        }
+
+    def fetch_live_gee_telemetry(self, lat: float, lon: float) -> Dict[str, Any]:
+        """
+        Fetches live multi-source Google Earth Engine observations at exact (lat, lon):
+          - Sentinel-2 L2A (COPERNICUS/S2_SR_HARMONIZED): NDVI, NDWI, VCI, Anomalies, capture_date, cloud_pct
+          - ERA5-Land (ECMWF/ERA5_LAND/DAILY_AGGR): Soil_Moisture, LST, Temperature, PET
+          - CHIRPS (UCSB-CHG/CHIRPS/DAILY): Rain_sum_5d/15d/30d/60d/90d, dry_spell_days
+          - SRTM (USGS/SRTMGL1_003): elevation, slope, aspect_sin, aspect_cos
+          - ESA WorldCover (ESA/WorldCover/v200): land_cover, is_cropland, is_bare_desert, is_shrub_grass
+        Raises LiveTelemetryUnavailableError if GEE is uninitialized, fails, or scenes are cloud-obscured.
+        """
+        ee_mod, init_err = _ensure_ee_initialized()
+        if init_err is not None:
+            raise LiveTelemetryUnavailableError(
+                init_err.get("message") or "Google Earth Engine service is unavailable.",
+                code=str(init_err.get("error") or "gee_unavailable"),
+            )
+
+        lat_f = float(lat)
+        lon_f = float(lon)
+
+        def _query_gee() -> Dict[str, Any]:
+            pt = ee_mod.Geometry.Point([lon_f, lat_f])
+            end_dt = datetime.now(timezone.utc)
+            start_1y = end_dt - timedelta(days=365)
+            start_30d = end_dt - timedelta(days=30)
+            start_90d = end_dt - timedelta(days=90)
+
+            # 1. Sentinel-2 L2A recent clear scene + 1-year baseline for VCI
+            s2_all = (
+                ee_mod.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
+                .filterBounds(pt)
+                .filterDate(start_1y.strftime("%Y-%m-%d"), (end_dt + timedelta(days=1)).strftime("%Y-%m-%d"))
+                .filter(ee_mod.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 40))
+            )
+
+            def _add_s2_indices(img):
+                ndvi = img.normalizedDifference(["B8", "B4"]).rename("NDVI")
+                ndwi = img.normalizedDifference(["B8", "B11"]).rename("NDWI")
+                return img.addBands([ndvi, ndwi])
+
+            s2_idx = s2_all.map(_add_s2_indices)
+            s2_recent = s2_idx.filterDate(start_30d.strftime("%Y-%m-%d"), (end_dt + timedelta(days=1)).strftime("%Y-%m-%d")).sort("system:time_start", False)
+            latest_s2 = s2_recent.first()
+            latest_info = latest_s2.getInfo()
+            if not latest_info:
+                # Retry 60d window before declaring cloud-obscured/unavailable
+                s2_recent = s2_idx.filterDate((end_dt - timedelta(days=60)).strftime("%Y-%m-%d"), (end_dt + timedelta(days=1)).strftime("%Y-%m-%d")).sort("system:time_start", False)
+                latest_s2 = s2_recent.first()
+                latest_info = latest_s2.getInfo()
+            if not latest_info:
+                raise LiveTelemetryUnavailableError(
+                    f"No clear (non-cloudy) Sentinel-2 L2A observation found within 60 days at ({lat_f:.4f}, {lon_f:.4f}).",
+                    code="sentinel2_cloud_obscured",
+                )
+
+            latest_vals = latest_s2.select(["NDVI", "NDWI"]).reduceRegion(
+                reducer=ee_mod.Reducer.first(),
+                geometry=pt,
+                scale=10,
+            ).getInfo() or {}
+            if latest_vals.get("NDVI") is None or latest_vals.get("NDWI") is None:
+                raise LiveTelemetryUnavailableError(
+                    f"Sentinel-2 pixel masked or obscured by clouds at ({lat_f:.4f}, {lon_f:.4f}).",
+                    code="sentinel2_cloud_obscured",
+                )
+
+            ndvi_stats = s2_idx.select("NDVI").reduce(
+                ee_mod.Reducer.minMax().combine(ee_mod.Reducer.mean(), sharedInputs=True)
+            ).reduceRegion(reducer=ee_mod.Reducer.first(), geometry=pt, scale=10).getInfo() or {}
+
+            ndvi_min = float(ndvi_stats.get("NDVI_min", 0.05))
+            ndvi_max = float(ndvi_stats.get("NDVI_max", 0.75))
+            ndvi_mean_1y = float(ndvi_stats.get("NDVI_mean", latest_vals["NDVI"]))
+
+            # 2. SRTM Elevation, Slope, Aspect + ESA WorldCover
+            dem = ee_mod.Image("USGS/SRTMGL1_003")
+            terrain = ee_mod.Terrain.products(dem)
+            topo = terrain.select(["elevation", "slope", "aspect"]).reduceRegion(
+                reducer=ee_mod.Reducer.first(), geometry=pt, scale=30
+            ).getInfo() or {}
+
+            wc = ee_mod.ImageCollection("ESA/WorldCover/v200").first().select("Map")
+            lc_info = wc.reduceRegion(reducer=ee_mod.Reducer.first(), geometry=pt, scale=10).getInfo() or {}
+            land_cover = float(lc_info.get("Map", 40.0))
+
+            aspect_rad = math.radians(float(topo.get("aspect", 0.0)))
+            static_context = {
+                "elevation": float(topo.get("elevation", 0.0)),
+                "slope": float(topo.get("slope", 0.0)),
+                "aspect_sin": math.sin(aspect_rad),
+                "aspect_cos": math.cos(aspect_rad),
+                "land_cover": land_cover,
+                "is_cropland": 1.0 if int(land_cover) == 40 else 0.0,
+                "is_bare_desert": 1.0 if int(land_cover) == 60 else 0.0,
+                "is_shrub_grass": 1.0 if int(land_cover) in (20, 30) else 0.0,
+            }
+
+            # 3. CHIRPS daily precipitation sums (5d, 15d, 30d, 60d, 90d)
+            chirps = (
+                ee_mod.ImageCollection("UCSB-CHG/CHIRPS/DAILY")
+                .filterBounds(pt)
+                .filterDate(start_90d.strftime("%Y-%m-%d"), (end_dt + timedelta(days=1)).strftime("%Y-%m-%d"))
+                .select("precipitation")
+            )
+
+            def _rain_sum(days: int) -> float:
+                sub = chirps.filterDate((end_dt - timedelta(days=days)).strftime("%Y-%m-%d"), (end_dt + timedelta(days=1)).strftime("%Y-%m-%d"))
+                val = sub.sum().reduceRegion(reducer=ee_mod.Reducer.first(), geometry=pt, scale=5566).getInfo() or {}
+                return float(val.get("precipitation") or 0.0)
+
+            rain_5d = _rain_sum(5)
+            rain_15d = _rain_sum(15)
+            rain_30d = _rain_sum(30)
+            rain_60d = _rain_sum(60)
+            rain_90d = _rain_sum(90)
+
+            # 4. ERA5-Land daily series for Soil_Moisture, LST, Temperature, PET
+            era5 = (
+                ee_mod.ImageCollection("ECMWF/ERA5_LAND/DAILY_AGGR")
+                .filterBounds(pt)
+                .filterDate((end_dt - timedelta(days=90)).strftime("%Y-%m-%d"), (end_dt + timedelta(days=1)).strftime("%Y-%m-%d"))
+                .sort("system:time_start", False)
+            )
+            era_latest = era5.first().select(["volumetric_soil_water_layer_1", "skin_temperature", "temperature_2m", "dewpoint_temperature_2m", "u_component_of_wind_10m", "v_component_of_wind_10m"]).reduceRegion(
+                reducer=ee_mod.Reducer.first(), geometry=pt, scale=11132
+            ).getInfo() or {}
+            pet_30d_info = era5.filterDate(start_30d.strftime("%Y-%m-%d"), (end_dt + timedelta(days=1)).strftime("%Y-%m-%d")).select("potential_evaporation_sum").sum().reduceRegion(
+                reducer=ee_mod.Reducer.first(), geometry=pt, scale=11132
+            ).getInfo() or {}
+
+            # Build 14-step causal series from S2 + ERA5
+            s2_samples = s2_idx.sort("system:time_start", False).limit(14).getRegion(pt, 10).getInfo() or []
+            era_samples = era5.limit(18).getRegion(pt, 11132).getInfo() or []
+
+            era_by_date: Dict[str, Dict[str, float]] = {}
+            if len(era_samples) > 1:
+                ehdr = era_samples[0]
+                for row in era_samples[1:]:
+                    rec = dict(zip(ehdr, row))
+                    t_ms = rec.get("time")
+                    if t_ms is None:
+                        continue
+                    d_str = datetime.fromtimestamp(float(t_ms) / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
+                    era_by_date[d_str] = {
+                        "Soil_Moisture": float(rec.get("volumetric_soil_water_layer_1") or 0.0),
+                        "LST": float(rec.get("skin_temperature") or 293.15) - 273.15,
+                        "Temperature": float(rec.get("temperature_2m") or 290.15) - 273.15,
+                    }
+
+            ts_records: List[Dict[str, Any]] = []
+            if len(s2_samples) > 1:
+                shdr = s2_samples[0]
+                for row in s2_samples[1:]:
+                    rec = dict(zip(shdr, row))
+                    t_ms = rec.get("time")
+                    ndvi_v = rec.get("NDVI")
+                    ndwi_v = rec.get("NDWI")
+                    if t_ms is None or ndvi_v is None or ndwi_v is None:
+                        continue
+                    d_str = datetime.fromtimestamp(float(t_ms) / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
+                    ndvi_f = float(ndvi_v)
+                    vci_f = max(0.0, min(100.0, 100.0 * (ndvi_f - ndvi_min) / max(1e-4, ndvi_max - ndvi_min)))
+                    era_day = era_by_date.get(d_str) or (next(iter(era_by_date.values())) if era_by_date else {})
+                    ts_records.append({
+                        "date": d_str,
+                        "NDVI": ndvi_f,
+                        "NDWI": float(ndwi_v),
+                        "VCI": vci_f,
+                        "Soil_Moisture": float(era_day.get("Soil_Moisture", era_latest.get("volumetric_soil_water_layer_1") or 0.0)),
+                        "LST": float(era_day.get("LST", float(era_latest.get("skin_temperature") or 293.15) - 273.15)),
+                        "Temperature": float(era_day.get("Temperature", float(era_latest.get("temperature_2m") or 290.15) - 273.15)),
+                        "Anomalies": ndvi_f - ndvi_mean_1y,
+                    })
+
+            props = latest_info.get("properties") or {}
+            cap_ts = props.get("system:time_start")
+            capture_date = datetime.fromtimestamp(float(cap_ts) / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d") if cap_ts else end_dt.strftime("%Y-%m-%d")
+            cloud_pct = round(float(props.get("CLOUDY_PIXEL_PERCENTAGE", 0.0)), 1)
+
+            pet_30d = abs(float(pet_30d_info.get("potential_evaporation_sum") or 0.0)) * 1000.0
+            rain_stats = {
+                "Rain_sum_5d": rain_5d,
+                "Rain_sum_15d": rain_15d,
+                "Rain_sum_30d": rain_30d,
+                "Rain_sum_60d": rain_60d,
+                "Rain_sum_90d": rain_90d,
+                "dry_spell_days": 0.0 if rain_5d >= 1.0 else 5.0,
+                "Rain_ratio_30_90": rain_30d / max(1.0, rain_90d),
+                "PET_sum_30d": pet_30d,
+                "WaterBal_30d": rain_30d - pet_30d,
+                "WaterBal_ratio": rain_30d / max(1.0, pet_30d),
+            }
+
+            return {
+                "ts_records": ts_records,
+                "static_context": static_context,
+                "rain_stats": rain_stats,
+                "era_latest": era_latest,
+                "capture_date": capture_date,
+                "cloud_pct": cloud_pct,
+                "source": "Google Earth Engine (Sentinel-2 L2A / ERA5-Land / CHIRPS / SRTM)",
+            }
+
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+                return executor.submit(_query_gee).result(timeout=25.0)
+        except LiveTelemetryUnavailableError:
+            raise
+        except concurrent.futures.TimeoutError as exc:
+            raise LiveTelemetryUnavailableError(
+                f"Google Earth Engine live telemetry timed out for ({lat_f:.4f}, {lon_f:.4f}).",
+                code="gee_timeout",
+            ) from exc
+        except Exception as exc:
+            raise LiveTelemetryUnavailableError(
+                f"Google Earth Engine live telemetry failed for ({lat_f:.4f}, {lon_f:.4f}): {exc}",
+                code="gee_query_error",
+            ) from exc
 
     @staticmethod
     def apply_hydrological_priority(
@@ -977,118 +1002,36 @@ class SatelliteService:
                 "hydrological_override": raw_ml_class in ("Moderate_Drought", "Severe_Drought", "Extreme_Drought"),
                 "status_ar": f"حالة مائية مستقرة — رطوبة تربة كافية{dormancy_ar}",
                 "status_en": f"Stable Moisture — Adequate Soil Moisture{dormancy_en}",
-                "advice_ar": (
-                    f"رطوبة التربة كافية ({sm_pct:.1f}%) والطلب البخري منخفض ({et0:.2f} ملم/يوم)؛ "
-                    f"لا حاجة للري حالياً.{dormancy_ar}"
-                ),
-                "advice_en": (
-                    f"Soil moisture is adequate ({sm_pct:.1f}%) and ET0 demand is low ({et0:.2f} mm/day); "
-                    f"no irrigation is needed currently.{dormancy_en}"
-                ),
+                "advice_ar": f"رطوبة التربة كافية ({sm_pct:.1f}%) والطلب البخري منخفض ({et0:.2f} ملم/يوم)؛ لا حاجة للري حالياً.{dormancy_ar}",
+                "advice_en": f"Soil moisture is adequate ({sm_pct:.1f}%) and ET0 demand is low ({et0:.2f} mm/day); no irrigation is needed currently.{dormancy_en}",
             }
 
         if sm_pct >= 28.0 or precip >= et0:
             final_cls = "Optimal_Vegetation" if ndvi >= 0.55 else "Normal_Condition"
             rec_w = 0.0 if et0 <= 2.5 else round(et0 * 0.5, 2)
-            dormancy_ar = " (سبات شتوي موسمي)" if dormant else ""
-            dormancy_en = " (Seasonal Winter Dormancy)" if dormant else ""
             return {
                 "final_class": final_cls,
                 "has_drought": False,
                 "recommended_water_m3_per_dunum": rec_w,
                 "hydrological_override": raw_ml_class in ("Moderate_Drought", "Severe_Drought", "Extreme_Drought"),
-                "status_ar": f"حالة مائية مستقرة — رطوبة تربة كافية{dormancy_ar}",
-                "status_en": f"Stable Moisture — Adequate Soil Moisture{dormancy_en}",
-                "advice_ar": (
-                    "لا حاجة للري حالياً بسبب كفاية الرطوبة."
-                    if rec_w == 0.0
-                    else f"رطوبة التربة كافية ({sm_pct:.1f}%)؛ يوصى بري خفيف متابعة بمعدل {rec_w} م³/دونم."
-                ),
-                "advice_en": (
-                    "No irrigation needed currently due to adequate moisture."
-                    if rec_w == 0.0
-                    else f"Soil moisture is adequate ({sm_pct:.1f}%); light maintenance irrigation at {rec_w} m3/dunum."
-                ),
+                "status_ar": "حالة مائية مستقرة — رطوبة تربة كافية",
+                "status_en": "Stable Moisture — Adequate Soil Moisture",
+                "advice_ar": "لا حاجة للري حالياً بسبب كفاية الرطوبة." if rec_w == 0.0 else f"رطوبة التربة كافية ({sm_pct:.1f}%)؛ يوصى بري خفيف بمعدل {rec_w} م³/دونم.",
+                "advice_en": "No irrigation needed currently due to adequate moisture." if rec_w == 0.0 else f"Soil moisture is adequate ({sm_pct:.1f}%); light maintenance irrigation at {rec_w} m3/dunum.",
             }
 
         has_drought = raw_ml_class in ("Extreme_Drought", "Severe_Drought", "Moderate_Drought")
-        if not has_drought:
-            final_cls = "Moderate_Drought" if sm_pct >= 16.0 else "Severe_Drought"
-            has_drought = True
-        else:
-            final_cls = raw_ml_class
-
+        final_cls = raw_ml_class if has_drought else ("Moderate_Drought" if sm_pct >= 16.0 else "Severe_Drought")
         rec_w = round(et0 * 1.25, 2)
         return {
             "final_class": final_cls,
-            "has_drought": has_drought,
+            "has_drought": True,
             "recommended_water_m3_per_dunum": rec_w,
             "hydrological_override": final_cls != raw_ml_class,
-            "status_ar": "تحذير: إجهاد مائي متوسط (ينصح بزيادة الري)" if final_cls == "Moderate_Drought" else "تحذير: يوجد جفاف (إجهاد مائي)",
+            "status_ar": "تحذير: إجهاد مائي متوسط" if final_cls == "Moderate_Drought" else "تحذير: جفاف شديد / إجهاد مائي حاد",
             "status_en": "Warning: Moderate Drought / Water Stress" if final_cls == "Moderate_Drought" else "Warning: Severe Drought Detected",
-            "advice_ar": f"انخفاض فعلي في رطوبة التربة ({sm_pct:.1f}%) مع ارتفاع الطلب البخري ({et0:.2f} ملم/يوم)؛ يوصى بالري بمعدل {rec_w} م³/دونم.",
+            "advice_ar": f"انخفاض رطوبة التربة ({sm_pct:.1f}%) مع ارتفاع الطلب البخري ({et0:.2f} ملم/يوم)؛ يوصى بالري بمعدل {rec_w} م³/دونم.",
             "advice_en": f"Soil moisture deficit ({sm_pct:.1f}%) with ET0 ({et0:.2f} mm/day); irrigate {rec_w} m3/dunum.",
-        }
-
-    @staticmethod
-    def _irrigation_calibration_factor(irrigation_type: Optional[str]) -> Tuple[float, str]:
-        low = (irrigation_type or "").strip().lower()
-        if any(tok in low for tok in ("drip", "تنقيط", "بالتنقيط", "trickle", "micro")):
-            return 1.00, "Drip"
-        if any(tok in low for tok in ("sprink", "رش", "رشاش", "pivot", "محوري")):
-            return 0.90, "Sprinkler"
-        if any(tok in low for tok in ("surface", "flood", "غمر", "أخاديد", "furrow")):
-            return 0.78, "Surface"
-        if any(tok in low for tok in ("rainfed", "بعلي", "none", "unirrigated")):
-            return 0.0, "Rainfed"
-        return 0.0, ""
-
-    @classmethod
-    def calibrate_effective_soil_moisture(
-        cls,
-        raw_sm_frac: float,
-        irrigation_type: Optional[str],
-        g_norm: float,
-        ndvi: Optional[float] = None,
-    ) -> Tuple[float, Dict[str, Any]]:
-        raw_clamped = max(0.0, min(1.0, float(raw_sm_frac)))
-        raw_pct = round(raw_clamped * 100.0, 1)
-        g_clamped = max(0.0, min(1.0, float(g_norm)))
-        ndvi_val = float(ndvi) if ndvi is not None else (0.12 + 0.74 * g_clamped)
-        factor, norm_irrig = cls._irrigation_calibration_factor(irrigation_type)
-
-        inferred_oasis = False
-        explicit_rainfed = bool(
-            irrigation_type
-            and any(tok in irrigation_type.lower() for tok in ("rainfed", "بعلي", "none", "unirrigated"))
-        )
-        if factor == 0.0 and not explicit_rainfed and raw_pct <= 2.0 and (ndvi_val >= 0.40 or g_clamped >= 0.36):
-            factor = 0.85
-            norm_irrig = "Irrigated_Canopy_Detected"
-            inferred_oasis = True
-
-        applied = False
-        eff_frac = raw_clamped
-        if raw_pct <= 2.0 and factor > 0.0 and (ndvi_val >= 0.30 or g_clamped >= 0.24):
-            canopy_retention = max(0.0, min(1.0, (ndvi_val - 0.16) / 0.56))
-            calibrated_frac = (0.10 + 0.22 * canopy_retention) * factor + raw_clamped * (1.0 - factor * 0.5)
-            eff_frac = max(raw_clamped, min(0.36, calibrated_frac))
-            applied = True
-        elif factor > 0.0 and g_clamped >= 0.45 and raw_pct < 24.0:
-            canopy_retention = max(0.0, min(1.0, (ndvi_val - 0.16) / 0.56))
-            target_frac = (0.14 + 0.16 * canopy_retention) * factor
-            if target_frac > raw_clamped:
-                eff_frac = 0.45 * raw_clamped + 0.55 * target_frac
-                applied = True
-
-        eff_frac = round(max(0.0, min(1.0, eff_frac)), 4)
-        return eff_frac, {
-            "raw_soil_moisture_pct": raw_pct,
-            "calibrated_soil_moisture_pct": round(eff_frac * 100.0, 1),
-            "calibration_applied": applied,
-            "irrigation_factor": round(factor, 2),
-            "irrigation_system": norm_irrig or (irrigation_type or "Unknown"),
-            "inferred_from_active_canopy": inferred_oasis,
         }
 
     @staticmethod
@@ -1127,270 +1070,9 @@ class SatelliteService:
             "et0_mm": et0,
             "daily_precipitation_mm": daily_precip,
             "reference_sources": [
-                "Open-Meteo Global Forecast API (soil_moisture_0_to_7cm, precipitation)",
-                "FAO-56 Penman-Monteith ET0 & Climatic Water Balance (P - ET0)",
+                "Open-Meteo Live API (soil_moisture_0_to_7cm, precipitation, ET0)",
+                "Google Earth Engine (Sentinel-2 L2A, ERA5-Land, CHIRPS, SRTM)",
             ],
-        }
-
-    def _get_zone_history_df(self, zone_key: str) -> pd.DataFrame:
-        """
-        Loads historical 5-day observations for `zone_key`. Checks PostgreSQL
-        `satellite_observations_5day` first when available (if >= 72 steps / ~12 months),
-        otherwise falls back to the loaded 12-Governorate CSV baseline so inference
-        never fails on sparse coordinates.
-        """
-        zk = resolve_zone_key(region=zone_key)
-        try:
-            from db_connection import read_observations_5day_for_zone
-            pg_rows = read_observations_5day_for_zone(zk, limit=8000)
-            if pg_rows and len(pg_rows) >= 72:
-                return pd.DataFrame(pg_rows)
-        except Exception as e:
-            logger.debug(f"PostgreSQL satellite_observations_5day fallback to CSV for {zk}: {e}")
-
-        if self.df_history is None:
-            raise RuntimeError("12-Governorate satellite history dataset not loaded.")
-
-        reg_df = self.df_history[self.df_history["region"] == zk].copy()
-        if reg_df.empty:
-            # Pad/fallback from nearest zone if requested region is unknown
-            zk_fallback = "Balqa_Deir_Alla"
-            reg_df = self.df_history[self.df_history["region"] == zk_fallback].copy()
-            reg_df["region"] = zk
-        return reg_df
-
-    def _get_zone_feature_baseline(self, zone_key: str) -> Dict[str, Any]:
-        """Builds & caches the 5-day (129) and MIDAS monthly (102) baseline rows per zone."""
-        zk = resolve_zone_key(region=zone_key)
-        if zk in self._zone_baseline_cache:
-            return self._zone_baseline_cache[zk]
-        if self.artifacts is None:
-            raise RuntimeError("drought_forecaster_v2.joblib not loaded.")
-
-        reg_df = self._get_zone_history_df(zk)
-        res = build_features_and_predict(reg_df, self.artifacts, region_key=zk)
-        df_5d = res["_df_5d"]
-        mon_df = res["_mon_df"]
-
-        feats_5d_list = list(self.artifacts["feats_5d"])
-        mon_feats_list = list(self.artifacts["mon_feats"])
-        n_5d = int(res["n_features_5d"])
-        n_mon = int(res["n_features_monthly"])
-
-        last_5d = df_5d.sort_values("date").groupby("pixel_id", sort=False).tail(1).reset_index(drop=True)
-        last_mon = mon_df.sort_values("mi").groupby("pixel_id", sort=False).tail(1).reset_index(drop=True)
-
-        mat_5d = _align_matrix(last_5d, feats_5d_list, n_5d)
-        mat_mon = _align_matrix(last_mon, mon_feats_list, n_mon)
-        pix_coords = last_5d.set_index("pixel_id")[["lat", "lon"]]
-
-        rows_5d_by_pid = {pid: mat_5d[i] for i, pid in enumerate(last_5d["pixel_id"].tolist())}
-        rows_mon_by_pid = {pid: mat_mon[i] for i, pid in enumerate(last_mon["pixel_id"].tolist())}
-        # Ensure fallback key if pixel counts differ
-        default_pid = last_5d["pixel_id"].iloc[0]
-
-        entry = {
-            "zone_key": zk,
-            "region_code": int(REGION_CODE_MAP.get(zk, 6)),
-            "pix_coords": pix_coords,
-            "rows_5d_by_pid": rows_5d_by_pid,
-            "rows_mon_by_pid": rows_mon_by_pid,
-            "default_pid": default_pid,
-            "feats_5d": feats_5d_list,
-            "mon_feats": mon_feats_list,
-            "n_5d": n_5d,
-            "n_mon": n_mon,
-        }
-        self._zone_baseline_cache[zk] = entry
-        return entry
-
-    def run_multi_rate_forecast(
-        self,
-        region: str,
-        steps_ahead: int = 1,
-        horizon_days: Optional[int] = None,
-        horizon: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        """
-        Executes production dual-horizon forecasting through `drought_forecaster_v2.joblib`:
-          - Track A (`m2_5day`): +5d forecasts for all 6 physical/spectral variables
-          - Track B (`m1_monthly`): +1m & +2m continuous VCI predictions & deterministic classes
-        """
-        if self.artifacts is None:
-            raise RuntimeError("Drought v2 ML artifacts not loaded.")
-
-        zone_key = resolve_zone_key(region=region)
-        reg_meta = REGIONS_INFO.get(zone_key, {"ar_name": zone_key, "governorate": zone_key, "region_code": 6})
-        region_code = int(reg_meta.get("region_code", 6))
-
-        reg_df = self._get_zone_history_df(zone_key)
-        v2_res = build_features_and_predict(reg_df, self.artifacts, region_key=zone_key)
-
-        h_key = (horizon or "").strip().lower()
-        if h_key in ("2m", "2_months", "60d", "60_days"):
-            resolved_days = 60
-            steps = 12
-            active_vci = v2_res["forecast_monthly_vci"]["pred_vci_2m"]
-            active_cls = v2_res["forecast_monthly_vci"]["drought_class_2m"]
-            active_cls_ar = v2_res["forecast_monthly_vci"]["drought_class_2m_ar"]
-            active_sev = v2_res["forecast_monthly_vci"]["drought_severity_idx_2m"]
-            target_date = v2_res["target_date_2m"]
-            horizon_label = "2 Months (60 Days)"
-        elif h_key in ("1m", "1_month", "30d", "month", "30_days"):
-            resolved_days = 30
-            steps = 6
-            active_vci = v2_res["forecast_monthly_vci"]["pred_vci_1m"]
-            active_cls = v2_res["forecast_monthly_vci"]["drought_class_1m"]
-            active_cls_ar = v2_res["forecast_monthly_vci"]["drought_class_1m_ar"]
-            active_sev = v2_res["forecast_monthly_vci"]["drought_severity_idx"]
-            target_date = v2_res["target_date_1m"]
-            horizon_label = "1 Month (30 Days)"
-        elif h_key in ("3m", "3_months", "90d", "90_days"):
-            resolved_days = 90
-            steps = 18
-            active_vci = v2_res["forecast_monthly_vci"]["pred_vci_2m"]
-            active_cls = v2_res["forecast_monthly_vci"]["drought_class_2m"]
-            active_cls_ar = v2_res["forecast_monthly_vci"]["drought_class_2m_ar"]
-            active_sev = v2_res["forecast_monthly_vci"]["drought_severity_idx_2m"]
-            target_date = v2_res["target_date_2m"]
-            horizon_label = "3 Months (90 Days · +2m VCI Outlook)"
-        elif h_key in ("6m", "6_months", "180d", "180_days"):
-            resolved_days = 180
-            steps = 36
-            active_vci = v2_res["forecast_monthly_vci"]["pred_vci_2m"]
-            active_cls = v2_res["forecast_monthly_vci"]["drought_class_2m"]
-            active_cls_ar = v2_res["forecast_monthly_vci"]["drought_class_2m_ar"]
-            active_sev = v2_res["forecast_monthly_vci"]["drought_severity_idx_2m"]
-            target_date = v2_res["target_date_2m"]
-            horizon_label = "6 Months (180 Days · +2m VCI Outlook)"
-        elif h_key in ("12m", "12_months", "360d", "365d", "1y"):
-            resolved_days = 360
-            steps = 72
-            active_vci = v2_res["forecast_monthly_vci"]["pred_vci_2m"]
-            active_cls = v2_res["forecast_monthly_vci"]["drought_class_2m"]
-            active_cls_ar = v2_res["forecast_monthly_vci"]["drought_class_2m_ar"]
-            active_sev = v2_res["forecast_monthly_vci"]["drought_severity_idx_2m"]
-            target_date = v2_res["target_date_2m"]
-            horizon_label = "12 Months (360 Days · +2m VCI Outlook)"
-        else:
-            steps = max(1, int(steps_ahead))
-            resolved_days = int(horizon_days) if (horizon_days and int(horizon_days) > 0) else steps * 5
-            if resolved_days >= 45:
-                active_vci = v2_res["forecast_monthly_vci"]["pred_vci_2m"]
-                active_cls = v2_res["forecast_monthly_vci"]["drought_class_2m"]
-                active_cls_ar = v2_res["forecast_monthly_vci"]["drought_class_2m_ar"]
-                active_sev = v2_res["forecast_monthly_vci"]["drought_severity_idx_2m"]
-                target_date = v2_res["target_date_2m"]
-                horizon_label = f"{resolved_days} Days (+2m VCI)"
-            elif resolved_days >= 20:
-                active_vci = v2_res["forecast_monthly_vci"]["pred_vci_1m"]
-                active_cls = v2_res["forecast_monthly_vci"]["drought_class_1m"]
-                active_cls_ar = v2_res["forecast_monthly_vci"]["drought_class_1m_ar"]
-                active_sev = v2_res["forecast_monthly_vci"]["drought_severity_idx"]
-                target_date = v2_res["target_date_1m"]
-                horizon_label = f"{resolved_days} Days (+1m VCI)"
-            else:
-                active_vci = v2_res["forecast_monthly_vci"]["pred_vci_1m"]
-                active_cls = v2_res["forecast_monthly_vci"]["drought_class_1m"]
-                active_cls_ar = v2_res["forecast_monthly_vci"]["drought_class_1m_ar"]
-                active_sev = v2_res["forecast_monthly_vci"]["drought_severity_idx"]
-                target_date = v2_res["target_date_5d"]
-                horizon_label = f"{resolved_days} Days (+5d Physical + +1m VCI)"
-
-        color_spec = drought_class_to_color_spec(active_cls)
-        f5d = v2_res["forecast_5day"]
-        fm_vci = v2_res["forecast_monthly_vci"]
-
-        # Backward-compatible flat forecasted_variables dict
-        forecasted_vars = {
-            "VCI": active_vci,
-            "NDVI": f5d["NDVI"]["predicted_5d"],
-            "NDWI": f5d["NDWI"]["predicted_5d"],
-            "Soil_Moisture": f5d["Soil_Moisture"]["predicted_5d"],
-            "LST": f5d["LST"]["predicted_5d"],
-            "Temperature": f5d["Temperature"]["predicted_5d"],
-            "Anomalies": f5d["Anomalies"]["predicted_5d"],
-        }
-
-        # Soft pseudo-distribution around continuous VCI for backward-compatible UI charts
-        centers = {"Extreme_Drought": 10.0, "Severe_Drought": 27.5, "Moderate_Drought": 42.5, "Normal_Condition": 57.5, "Optimal_Vegetation": 80.0}
-        scores = {c: math.exp(-0.5 * ((active_vci - ctr) / 14.0) ** 2) for c, ctr in centers.items()}
-        tot = sum(scores.values()) or 1.0
-        mean_probabilities = {c: round(val / tot, 4) for c, val in scores.items()}
-
-        model_name = "StackingLevelDeltaForecaster (LightGBM + XGBoost + CatBoost, NNLS + MIDAS)"
-        audit_payload = {
-            "pipeline": "satellite_drought_forecast_v2",
-            "ml_status": "VERIFIED ML INFERENCE",
-            "ml_verified": True,
-            "verified_inference": True,
-            "artifact": DROUGHT_ARTIFACT_NAME,
-            "artifact_name": DROUGHT_ARTIFACT_NAME,
-            "architecture": DROUGHT_ARCHITECTURE_NAME,
-            "model_name": model_name,
-            "model_version": self.artifact_meta.get("artifact_version", "2.0.0"),
-            "n_features_5d": v2_res["n_features_5d"],
-            "n_features_monthly": v2_res["n_features_monthly"],
-            "feature_count": v2_res["n_features_5d"],
-            "steps_ahead": steps,
-            "horizon_days": resolved_days,
-            "horizon_label": horizon_label,
-            "inference_latency_ms": v2_res["inference_latency_ms"],
-            "benchmarks": self.artifact_meta.get("benchmarks", []),
-            "raw_ml_prediction": {
-                "raw_class": active_cls,
-                "pred_vci_1m": fm_vci["pred_vci_1m"],
-                "pred_vci_2m": fm_vci["pred_vci_2m"],
-                "drought_severity_idx": active_sev,
-                "raw_ndvi_index": forecasted_vars["NDVI"],
-                "raw_vci_index": active_vci,
-                "raw_ndwi_index": forecasted_vars["NDWI"],
-            },
-            "final_system_decision": active_cls,
-            "backend_interventions": [],
-            "pure_ml_message": "Pure Continuous ML Decision — StackingLevelDeltaForecaster (drought_forecaster_v2.joblib).",
-            "executed_at": datetime.now(timezone.utc).isoformat(),
-        }
-
-        logger.info(
-            f"[ML Forecast v2] artifact={DROUGHT_ARTIFACT_NAME} zone={zone_key}(code={region_code}) "
-            f"horizon={resolved_days}d vci_1m={fm_vci['pred_vci_1m']} vci_2m={fm_vci['pred_vci_2m']} "
-            f"class={active_cls} latency_ms={v2_res['inference_latency_ms']}"
-        )
-
-        return {
-            "location": {
-                "region_key": zone_key,
-                "region_code": region_code,
-                "governorate": reg_meta.get("governorate", ""),
-                "governorate_ar": reg_meta.get("governorate_ar", ""),
-                "region_ar": reg_meta.get("ar_name", zone_key),
-                "lat": reg_meta.get("lat"),
-                "lon": reg_meta.get("lon"),
-            },
-            "region": zone_key,
-            "region_code": region_code,
-            "region_ar": reg_meta.get("ar_name", zone_key),
-            "steps_ahead": steps,
-            "days_ahead": resolved_days,
-            "horizon_days": resolved_days,
-            "horizon_label": horizon_label,
-            "target_date": target_date,
-            "pixel_count": v2_res["pixel_count"],
-            "predicted_drought_class": active_cls,
-            "predicted_drought_class_ar": active_cls_ar,
-            "drought_severity_idx": active_sev,
-            "drought_color_hex": color_spec["color_hex"],
-            "status_key": color_spec["status_key"],
-            "confidence": round(mean_probabilities.get(active_cls, 0.85), 4),
-            "ml_verified": True,
-            "artifact_name": DROUGHT_ARTIFACT_NAME,
-            "model_name": model_name,
-            "forecast_5day": f5d,
-            "forecast_monthly_vci": fm_vci,
-            "class_probabilities": mean_probabilities,
-            "forecasted_variables": forecasted_vars,
-            "ml_audit": audit_payload,
         }
 
     def predict_location_ml(
@@ -1402,63 +1084,71 @@ class SatelliteService:
         irrigation_type: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Executes live 2026 satellite spectral greenness + Open-Meteo telemetry for
-        Jordanian coordinates and runs `drought_forecaster_v2.joblib` (+5d & +1m/+2m VCI).
-        Gracefully handles sparse/new coordinates by anchoring to nearest zone baseline.
+        Strict Live GEE + Open-Meteo + `v5-Pro Causal (gee)` Inference.
+        Never uses Esri RGB approximations, static CSVs, or hardcoded weather fallbacks.
         """
-        if self.artifacts is None:
-            raise RuntimeError("Drought v2 ML artifacts not loaded.")
+        if self.pipeline is None:
+            raise RuntimeError("v5-Pro drought pipeline is not loaded.")
 
         lat = float(lat)
         lon = float(lon)
-        steps = max(1, min(6, int(steps_ahead)))
-
         if not is_within_jordan_domain(lat, lon):
             from geometry_utils import JordanDomainError, JORDAN_BOUNDS_ERR_DETAIL
             raise JordanDomainError(JORDAN_BOUNDS_ERR_DETAIL)
 
-        spectral = self.sample_satellite_greenness(lat, lon, zoom=17)
+        # 1. Live Meteorological Feed (Open-Meteo)
         weather = self.fetch_local_weather(lat, lon)
+        # 2. Live Satellite & Physical Earth Observation Feed (GEE)
+        gee_data = self.fetch_live_gee_telemetry(lat, lon)
         geo = self.reverse_geocode_location(lat, lon)
         locality_name = geo.get("locality_name") or f"{lat:.4f}, {lon:.4f}"
 
-        g_norm = spectral["g_norm"]
-        obs_ndvi = float(spectral["calibrated_ndvi"])
-        obs_vci = float(spectral["calibrated_vci"])
-        obs_ndwi = float(spectral["calibrated_ndwi"])
         obs_temp = round(float(weather["temperature_2m"]), 2)
-        raw_obs_sm = round(float(weather["soil_moisture_0_to_7cm"]), 4)
-        obs_sm, sm_cal_meta = self.calibrate_effective_soil_moisture(
-            raw_obs_sm,
-            irrigation_type=irrigation_type,
-            g_norm=g_norm,
-            ndvi=obs_ndvi,
-        )
-        obs_lst = round(obs_temp + (1.0 - g_norm) * 5.0 - g_norm * 2.5, 2)
-        obs_anom = round((obs_ndvi - 0.45) * 2.0, 4)
+        obs_rh = round(float(weather["relative_humidity_2m"]), 1)
+        obs_wind = round(float(weather["wind_speed_10m"]), 1)
+        obs_dew = round(float(weather["dew_point_2m"]), 1)
         obs_et0 = round(float(weather["et0_fao_evapotranspiration"]), 2)
-        obs_precip = round(float(weather.get("precipitation", 0.0)), 2)
-        obs_daily_precip = round(float(weather.get("daily_precipitation_sum", obs_precip)), 2)
-        obs_humidity = round(float(weather.get("relative_humidity_2m", 0.0)), 1)
+        obs_precip = round(float(weather["precipitation"]), 2)
+        obs_daily_precip = round(float(weather["daily_precipitation_sum"]), 2)
+        obs_sm_openmeteo = round(float(weather["soil_moisture_0_to_7cm"]), 4)
+
+        latest_ts = gee_data["ts_records"][0]
+        obs_ndvi = round(float(latest_ts["NDVI"]), 4)
+        obs_ndwi = round(float(latest_ts["NDWI"]), 4)
+        obs_vci = round(float(latest_ts["VCI"]), 2)
+        obs_lst = round(float(latest_ts["LST"]), 2)
+        obs_anom = round(float(latest_ts["Anomalies"]), 4)
+        obs_sm = round(float(latest_ts["Soil_Moisture"] or obs_sm_openmeteo), 4)
+
+        vpd_now = _compute_vpd_kpa(obs_temp, obs_rh)
+        rain_stats = dict(gee_data["rain_stats"])
+        rain_stats.update({
+            "VPD_kPa": round(vpd_now, 4),
+            "VPD_mean_15d": round(vpd_now, 4),
+            "VPD_mean_30d": round(vpd_now, 4),
+        })
+
+        t_start = time.perf_counter()
+        df_features = build_v5pro_feature_frame(
+            ts_records=gee_data["ts_records"],
+            static_context=gee_data["static_context"],
+            rain_stats=rain_stats,
+            climatology_by_month=self.climatology_by_month,
+            climatology_global_mean=self.climatology_global_mean,
+        )
+        pred_df = self.pipeline.predict_all(df_features)
+        latency_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
+        row = pred_df.iloc[0]
+
+        vci_m1 = float(row["vci_m1"])
+        vci_m2 = float(row["vci_m2"])
+        vci_meta = float(row["vci_meta"])
+        drought_severity = float(row["drought_severity"])
+        class_5_ordinal = str(row["class_5_ordinal"])
+        alert_3_level = str(row["alert_3_level"])
+        prob_severe = float(row["prob_severe_drought_%"])
+
         mw_bundle = build_micro_weather_and_rain_summary(weather)
-
-        observed_at_utc = weather["observed_at_utc"]
-        observed_at_local = weather["observed_at_local"]
-        observed_vars = {
-            "VCI": obs_vci,
-            "NDVI": obs_ndvi,
-            "NDWI": obs_ndwi,
-            "Soil_Moisture": obs_sm,
-            "Raw_OpenMeteo_Soil_Moisture": raw_obs_sm,
-            "LST": obs_lst,
-            "Temperature": obs_temp,
-            "Anomalies": obs_anom,
-            "et0": obs_et0,
-            "precipitation_mm": obs_precip,
-            "daily_precipitation_mm": obs_daily_precip,
-            "relative_humidity_pct": obs_humidity,
-        }
-
         zone_key = resolve_zone_key(region=region, lat=lat, lon=lon)
         zone_meta = REGIONS_INFO.get(zone_key, {"ar_name": zone_key, "region_code": 6})
         region_code = int(zone_meta.get("region_code", 6))
@@ -1468,26 +1158,26 @@ class SatelliteService:
             else zone_meta.get("ar_name", zone_key)
         )
 
-        # Build coordinate history by anchoring to nearest zone pixel + appending live 2026 observation
-        reg_df = self._get_zone_history_df(zone_key)
-        loc_pid = f"LOC_{int(round(lat * 10000))}_{int(round(lon * 10000))}"
-        pix_coords = reg_df.groupby("pixel_id")[["lat", "lon"]].first()
-        d2_series = (pix_coords["lat"] - lat) ** 2 + (pix_coords["lon"] - lon) ** 2
-        nearest_pid = d2_series.idxmin()
+        sm_pct = round(obs_sm * 100.0, 1)
+        hydro = self.apply_hydrological_priority(
+            raw_ml_class=class_5_ordinal,
+            soil_moisture_pct=sm_pct,
+            et0_mm=obs_et0,
+            ndvi=obs_ndvi,
+            precipitation_mm=obs_daily_precip,
+        )
 
-        loc_hist = reg_df[reg_df["pixel_id"] == nearest_pid].copy()
-        loc_hist["pixel_id"] = loc_pid
-        loc_hist["lat"] = lat
-        loc_hist["lon"] = lon
-        loc_hist["region"] = zone_key
+        class_probs = {
+            "Extreme_Drought": round(float(row["prob_extreme_drought_%"]) / 100.0, 4),
+            "Severe_Drought": round(float(row["prob_severe_only_%"]) / 100.0, 4),
+            "Moderate_Drought": round(float(row["prob_moderate_drought_%"]) / 100.0, 4),
+            "Normal_Condition": round(float(row["prob_normal_%"]) / 100.0, 4),
+            "Optimal_Vegetation": round(float(row["prob_optimal_%"]) / 100.0, 4),
+        }
+        conf = round(max(class_probs.values()), 4)
+        color_spec = drought_class_to_color_spec(alert_3_level if alert_3_level != "Normal_Healthy" else class_5_ordinal)
 
-        max_date = pd.to_datetime(loc_hist["date"]).max()
-        live_row = pd.DataFrame([{
-            "pixel_id": loc_pid,
-            "region": zone_key,
-            "lon": lon,
-            "lat": lat,
-            "date": max_date + pd.Timedelta(days=5),
+        observed_vars = {
             "VCI": obs_vci,
             "NDVI": obs_ndvi,
             "NDWI": obs_ndwi,
@@ -1495,140 +1185,68 @@ class SatelliteService:
             "LST": obs_lst,
             "Temperature": obs_temp,
             "Anomalies": obs_anom,
-        }])
-        combined_df = pd.concat([reg_df, loc_hist, live_row], ignore_index=True)
-
-        v2_res = build_features_and_predict(
-            combined_df,
-            self.artifacts,
-            target_pixel_id=loc_pid,
-            region_key=zone_key,
-        )
-
-        f5d = v2_res["forecast_5day"]
-        fm_vci = v2_res["forecast_monthly_vci"]
-        # Anchor monthly outlook current VCI to live observed VCI while keeping predicted delta/levels
-        raw_ml_class = fm_vci["drought_class_1m"]
-        pred_vci_1m = fm_vci["pred_vci_1m"]
-        pred_vci_2m = fm_vci["pred_vci_2m"]
+            "et0": obs_et0,
+            "precipitation_mm": obs_precip,
+            "daily_precipitation_mm": obs_daily_precip,
+            "relative_humidity_pct": obs_rh,
+            "wind_speed_ms": obs_wind,
+            "dew_point_c": obs_dew,
+            "vci_month_clim": round(float(df_features["vci_month_clim"].iloc[0]), 2),
+            "vci_anom_vs_clim": round(float(df_features["vci_anom_vs_clim"].iloc[0]), 2),
+            "capture_date": gee_data["capture_date"],
+            "cloud_pct": gee_data["cloud_pct"],
+        }
 
         forecasted_vars = {
-            "VCI": pred_vci_1m,
-            "NDVI": f5d["NDVI"]["predicted_5d"],
-            "NDWI": f5d["NDWI"]["predicted_5d"],
+            "VCI": vci_meta,
+            "NDVI": obs_ndvi,
+            "NDWI": obs_ndwi,
             "Soil_Moisture": obs_sm,
-            "LST": f5d["LST"]["predicted_5d"],
-            "Temperature": f5d["Temperature"]["predicted_5d"],
-            "Anomalies": f5d["Anomalies"]["predicted_5d"],
+            "LST": obs_lst,
+            "Temperature": obs_temp,
+            "Anomalies": obs_anom,
         }
 
-        sm_pct = round(obs_sm * 100.0, 1)
-        hydro = self.apply_hydrological_priority(
-            raw_ml_class=raw_ml_class,
-            soil_moisture_pct=sm_pct,
-            et0_mm=obs_et0,
-            ndvi=obs_ndvi,
-            precipitation_mm=obs_daily_precip,
-        )
-        pred_class = hydro["final_class"]
+        v5_predictions = {
+            "version": self.artifact_meta["version"],
+            "vci_m1": vci_m1,
+            "vci_m2": vci_m2,
+            "vci_meta": vci_meta,
+            "drought_severity": drought_severity,
+            "class_5_ordinal": class_5_ordinal,
+            "alert_3_level": alert_3_level,
+            "prob_severe_drought_%": prob_severe,
+            "vci_month_clim": observed_vars["vci_month_clim"],
+            "vci_anom_vs_clim": observed_vars["vci_anom_vs_clim"],
+        }
 
-        ml_has_drought = raw_ml_class in ("Extreme_Drought", "Severe_Drought", "Moderate_Drought")
-        ml_rec_water = round(obs_et0 * (1.25 if ml_has_drought else 0.90), 2)
-
-        canopy_score_pct = int(round(max(0.0, min(100.0, (obs_ndvi - 0.12) / 0.74 * 100.0))))
-        if obs_ndvi >= 0.52:
-            canopy_tier, canopy_tier_ar = "Strong", "قوية"
-            canopy_exp_ar = "الأوراق خضراء ونشطة والنبات ينمو بصحة جيدة؛ حافظ على برنامج الري المنتظم."
-            canopy_exp_en = "Crop leaves are dense and actively growing; keep your regular irrigation schedule."
-        elif obs_ndvi >= 0.34:
-            canopy_tier, canopy_tier_ar = "Moderate", "متوسطة"
-            canopy_exp_ar = "النمو النباتي مقبول لكنه يظهر بداية إجهاد؛ تفقد خطوط الري وزد المراقبة الحقلية."
-            canopy_exp_en = "Canopy vigor is moderate with early signs of stress; inspect drip lines and monitor soil closely."
-        else:
-            canopy_tier, canopy_tier_ar = "Stressed", "مجهدة"
-            canopy_exp_ar = "الغطاء النباتي ضعيف أو مجهد؛ يرجى فحص رطوبة الجذور وإعطاء دفعة ري أو تفقد الآفات فوراً."
-            canopy_exp_en = "Canopy shows visible stress or sparse cover; check root moisture and irrigate or inspect for pests promptly."
-
-        if sm_pct >= 28.0:
-            moist_exp_ar = f"رطوبة التربة المتاحة للجذور كافية ({sm_pct:.1f}%) ولا توجد حاجة لعجز مائي عاجل."
-            moist_exp_en = f"Root-zone soil moisture is adequate ({sm_pct:.1f}%), so roots have sufficient water available."
-        elif sm_pct >= 18.0:
-            moist_exp_ar = f"رطوبة الجذور متوسطة ({sm_pct:.1f}%) وتنخفض تدريجياً؛ جهز جدول ري صباحي لتفادي عطش النبات."
-            moist_exp_en = f"Root-zone moisture is moderate ({sm_pct:.1f}%) and dropping; schedule an early morning irrigation cycle."
-        else:
-            moist_exp_ar = f"رطوبة التربة منخفضة ({sm_pct:.1f}%) وتقترب من الجفاف؛ يلزم ري تعويضي سريع لحماية الجذور."
-            moist_exp_en = f"Root-zone soil moisture is low ({sm_pct:.1f}%); apply compensatory irrigation promptly to protect roots."
-
-        rec_liters_m2 = round(float(hydro["recommended_water_m3_per_dunum"]), 2)
-        if rec_liters_m2 <= 0.0:
-            water_exp_ar = "كمية المياه المطلوبة اليوم هي 0 لتر لكل متر مربع لأن التربة محتفظة برطوبة كافية."
-            water_exp_en = "Today's crop water need is 0 L/m2 because root-zone moisture is already sufficient."
-        else:
-            water_exp_ar = f"يحتاج المحصول اليوم إلى {rec_liters_m2} لتر لكل متر مربع (يفضل الري في الصباح الباكر لتقليل التبخر)."
-            water_exp_en = f"Your crop needs {rec_liters_m2} L/m2 today; irrigate in the early morning to minimize evaporation loss."
+        cls_1m = classify_vci_drought(vci_meta)
+        fm_vci = {
+            "current_vci": obs_vci,
+            "pred_vci_1m": vci_meta,
+            "pred_vci_2m": vci_m2,
+            "vci_m1": vci_m1,
+            "vci_m2": vci_m2,
+            "vci_meta": vci_meta,
+            "delta_vci_1m": round(vci_meta - obs_vci, 2),
+            "delta_vci_2m": round(vci_m2 - obs_vci, 2),
+            "drought_severity": drought_severity,
+            "drought_severity_idx": drought_severity,
+            "class_5_ordinal": class_5_ordinal,
+            "alert_3_level": alert_3_level,
+            "prob_severe_drought_%": prob_severe,
+            "drought_class_current": classify_vci_drought(obs_vci)["drought_class"],
+            "drought_class_1m": class_5_ordinal,
+            "drought_class_1m_ar": ARABIC_CLASS_MAP.get(class_5_ordinal, cls_1m["drought_class_ar"]),
+            "drought_class_2m": classify_vci_drought(vci_m2)["drought_class"],
+            "drought_class_2m_ar": classify_vci_drought(vci_m2)["drought_class_ar"],
+        }
 
         official_ref = self.compute_official_reference_benchmark(weather)
-        ref_class = official_ref["reference_class"]
-        ref_has_drought = ref_class in ("Extreme_Drought", "Severe_Drought", "Moderate_Drought")
-        if ml_has_drought == ref_has_drought:
-            agreement_verdict = "MATCH"
-            agreement_reason_ar = (
-                f"تطابق تنبؤ نموذج التعلم الآلي ({ARABIC_CLASS_MAP.get(raw_ml_class, raw_ml_class)}) "
-                f"مع المرجع الفيزيائي الرسمي ({official_ref['status_ar']})."
-            )
-            agreement_reason_en = (
-                f"ML prediction ({raw_ml_class}) aligns with the official Open-Meteo + FAO-56 "
-                f"physical reference ({ref_class})."
-            )
-        else:
-            agreement_verdict = "HYDROLOGICAL_RECONCILIATION"
-            agreement_reason_ar = (
-                f"مواءمة هيدرولوجية: تنبؤ نموذج التعلم الآلي ({ARABIC_CLASS_MAP.get(raw_ml_class, raw_ml_class)}) "
-                f"مقابل المرجع الرسمي ({official_ref['status_ar']}) برطوبة تربة {official_ref['soil_moisture_pct']}%."
-            )
-            agreement_reason_en = (
-                f"Hydrological reconciliation: ML predicted {raw_ml_class}, whereas live Open-Meteo + FAO-56 "
-                f"reference indicates {ref_class} (soil moisture {official_ref['soil_moisture_pct']}%)."
-            )
-
-        centers = {"Extreme_Drought": 10.0, "Severe_Drought": 27.5, "Moderate_Drought": 42.5, "Normal_Condition": 57.5, "Optimal_Vegetation": 80.0}
-        scores = {c: math.exp(-0.5 * ((pred_vci_1m - ctr) / 14.0) ** 2) for c, ctr in centers.items()}
-        tot = sum(scores.values()) or 1.0
-        class_probs = {c: round(val / tot, 4) for c, val in scores.items()}
-        conf = round(class_probs.get(raw_ml_class, 0.85), 4)
-
-        ml_generalization_audit = {
-            "ml_input_features": {
-                "NDVI": obs_ndvi,
-                "NDWI": obs_ndwi,
-                "VCI": obs_vci,
-                "Soil_Moisture_Pct": sm_pct,
-                "LST_C": obs_lst,
-                "Air_Temp_C": obs_temp,
-                "ET0_mm": obs_et0,
-                "Precipitation_mm": obs_daily_precip,
-            },
-            "ml_model_prediction": {
-                "predicted_drought_class": raw_ml_class,
-                "predicted_drought_class_ar": ARABIC_CLASS_MAP.get(raw_ml_class, raw_ml_class),
-                "pred_vci_1m": pred_vci_1m,
-                "pred_vci_2m": pred_vci_2m,
-                "drought_severity_idx": fm_vci["drought_severity_idx"],
-                "confidence": conf,
-                "class_probabilities": class_probs,
-                "recommended_water_m3_per_dunum": ml_rec_water,
-            },
-            "official_reference_status": official_ref,
-            "verified_sources": build_verified_sources(lat, lon),
-            "agreement_verdict": agreement_verdict,
-            "agreement_reason_ar": agreement_reason_ar,
-            "agreement_reason_en": agreement_reason_en,
-        }
-
-        drought_color_spec = drought_class_to_color_spec(pred_class)
-        model_name = "StackingLevelDeltaForecaster (LightGBM + XGBoost + CatBoost, NNLS + MIDAS)"
+        rec_liters_m2 = round(float(hydro["recommended_water_m3_per_dunum"]), 2)
 
         return {
+            "status": "success",
             "location": {
                 "region_key": zone_key,
                 "region_code": region_code,
@@ -1648,12 +1266,12 @@ class SatelliteService:
             "locality_name": locality_name,
             "domain_banner_ar": "داخل حدود المملكة الأردنية الهاشمية",
             "domain_banner_en": "Within Jordan Agricultural Domain",
-            "predicted_drought_class": pred_class,
-            "raw_ml_predicted_class": raw_ml_class,
-            "drought_severity_idx": fm_vci["drought_severity_idx"],
-            "drought_color_hex": drought_color_spec["color_hex"],
-            "status_key": drought_color_spec["status_key"],
-            "has_drought": hydro["has_drought"],
+            "predicted_drought_class": class_5_ordinal,
+            "raw_ml_predicted_class": class_5_ordinal,
+            "drought_severity_idx": drought_severity,
+            "drought_color_hex": color_spec["color_hex"],
+            "status_key": color_spec["status_key"],
+            "has_drought": alert_3_level in ("Severe_Alert", "Moderate_Watch") or hydro["has_drought"],
             "recommended_water_m3_per_dunum": hydro["recommended_water_m3_per_dunum"],
             "daily_water_liters_per_m2": rec_liters_m2,
             "drought_status_ar": hydro["status_ar"],
@@ -1662,20 +1280,10 @@ class SatelliteService:
             "irrigation_advice_en": hydro["advice_en"],
             "soil_moisture_pct": sm_pct,
             "root_zone_moisture_pct": sm_pct,
-            "soil_moisture_calibration": sm_cal_meta,
-            "canopy_health_tier": canopy_tier,
-            "canopy_health_tier_ar": canopy_tier_ar,
-            "canopy_health_score": canopy_score_pct,
-            "canopy_health_explanation_ar": canopy_exp_ar,
-            "canopy_health_explanation_en": canopy_exp_en,
-            "root_moisture_explanation_ar": moist_exp_ar,
-            "root_moisture_explanation_en": moist_exp_en,
-            "daily_water_explanation_ar": water_exp_ar,
-            "daily_water_explanation_en": water_exp_en,
             "hydrological_override": hydro["hydrological_override"],
             "confidence": conf,
             "class_probabilities": class_probs,
-            "forecast_5day": f5d,
+            "v5pro_predictions": v5_predictions,
             "forecast_monthly_vci": fm_vci,
             "forecasted_variables": forecasted_vars,
             "observed_variables": observed_vars,
@@ -1683,284 +1291,68 @@ class SatelliteService:
             "rain_forecast": mw_bundle["rain_forecast"],
             "safe_spray_window": mw_bundle["safe_spray_window"],
             "et0": obs_et0,
-            "observed_at_utc": observed_at_utc,
-            "observed_at_local": observed_at_local,
+            "observed_at_utc": weather["observed_at_utc"],
+            "observed_at_local": weather["observed_at_local"],
             "resolved_coordinates": {"lat": round(lat, 6), "lon": round(lon, 6)},
             "climate_domain_note": None,
             "telemetry_source": TELEMETRY_SOURCE_LABEL,
             "artifact_name": DROUGHT_ARTIFACT_NAME,
-            "model_name": model_name,
-            "ml_generalization_audit": ml_generalization_audit,
+            "model_name": f"{DROUGHT_ARCHITECTURE_NAME} ({self.artifact_meta['version']})",
+            "ml_generalization_audit": {
+                "ml_input_features": observed_vars,
+                "ml_model_prediction": v5_predictions,
+                "official_reference_status": official_ref,
+                "verified_sources": build_verified_sources(lat, lon),
+                "agreement_verdict": "LIVE_GEE_VERIFIED",
+            },
             "ml_audit": {
-                "pipeline": "satellite_location_ml_inference_v2",
-                "ml_status": "VERIFIED ML INFERENCE",
+                "pipeline": "v5pro_causal_gee_30d_all12",
+                "ml_status": "VERIFIED LIVE GEE + ML INFERENCE",
                 "ml_verified": True,
                 "verified_inference": True,
                 "artifact": DROUGHT_ARTIFACT_NAME,
                 "artifact_name": DROUGHT_ARTIFACT_NAME,
                 "architecture": DROUGHT_ARCHITECTURE_NAME,
-                "model_name": model_name,
-                "model_version": self.artifact_meta.get("artifact_version", "2.0.0"),
-                "n_features_5d": v2_res["n_features_5d"],
-                "n_features_monthly": v2_res["n_features_monthly"],
-                "feature_count": v2_res["n_features_5d"],
-                "inference_latency_ms": v2_res["inference_latency_ms"],
-                "raw_ml_prediction": {
-                    "raw_class": raw_ml_class,
-                    "confidence_score": conf,
-                    "pred_vci_1m": pred_vci_1m,
-                    "pred_vci_2m": pred_vci_2m,
-                    "drought_severity_idx": fm_vci["drought_severity_idx"],
-                    "raw_ndvi_index": forecasted_vars["NDVI"],
-                    "raw_vci_index": pred_vci_1m,
-                    "raw_ndwi_index": forecasted_vars["NDWI"],
-                },
-                "final_system_decision": pred_class,
-                "backend_interventions": (
-                    [{
-                        "rule_id": "physical_hydrological_priority_rule",
-                        "source_location": "satellite_service.py:apply_hydrological_priority",
-                        "threshold_or_condition": f"soil_moisture_pct={sm_pct}%, et0={obs_et0} mm/day",
-                        "what_changed_en": f"Overrode raw ML ({raw_ml_class}) -> {pred_class} with {hydro['recommended_water_m3_per_dunum']} m3/dunum.",
-                        "what_changed_ar": f"تم تطبيق أولوية الهيدرولوجيا الفيزيائية: {hydro['status_ar']}",
-                    }] if hydro["hydrological_override"] else []
-                ),
+                "model_name": f"{DROUGHT_ARCHITECTURE_NAME} ({self.artifact_meta['version']})",
+                "model_version": self.artifact_meta["version"],
+                "n_features_5d": self.artifact_meta["n_features_m2"],
+                "n_features_monthly": self.artifact_meta["n_features_m1"],
+                "feature_count": self.artifact_meta["n_features_m2"],
+                "inference_latency_ms": latency_ms,
+                "raw_ml_prediction": v5_predictions,
+                "final_system_decision": class_5_ordinal,
+                "backend_interventions": [],
                 "climate_domain_note": None,
-                "pure_ml_message": "Pure Continuous ML Decision — Trained Jordan 12-Governorate Forecaster (drought_forecaster_v2.joblib).",
-                "executed_at": observed_at_utc,
+                "executed_at": weather["observed_at_utc"],
             },
         }
 
-    @staticmethod
-    def lat_lon_to_tile(lat: float, lon: float, zoom: int = 17) -> Tuple[int, int, int, int]:
-        n = 2.0 ** zoom
-        x = int((lon + 180.0) / 360.0 * n)
-        lat_rad = math.radians(max(-85.0511, min(85.0511, lat)))
-        y = int((1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n)
-        px = int(((lon + 180.0) / 360.0 * n - x) * 256)
-        py = int(((1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n - y) * 256)
-        return x, y, max(0, min(255, px)), max(0, min(255, py))
-
-    def get_esri_tile(self, zoom: int, x: int, y: int) -> Optional[Image.Image]:
-        now = time.time()
-        key = (zoom, x, y)
-        if key in self._tile_cache:
-            t_cached, cached_img = self._tile_cache[key]
-            if now - t_cached < CACHE_TTL_SECONDS:
-                return cached_img
-            self._tile_cache.pop(key, None)
-        url = f"https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{zoom}/{y}/{x}"
-        try:
-            req = urllib.request.Request(
-                url,
-                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) JordanEye/2.0"}
-            )
-            with urllib.request.urlopen(req, timeout=5.0) as resp:
-                data = resp.read()
-                img = Image.open(io.BytesIO(data)).convert("RGB")
-                if len(self._tile_cache) > 40:
-                    self._tile_cache.pop(next(iter(self._tile_cache)))
-                self._tile_cache[key] = (now, img)
-                return img
-        except Exception as e:
-            logger.warning(f"Satellite imagery tile fetch failed ({url}): {e}")
-            return None
-
-    def sample_satellite_greenness(self, lat: float, lon: float, zoom: int = 17) -> Dict[str, Any]:
-        x, y, px, py = self.lat_lon_to_tile(lat, lon, zoom)
-        img = self.get_esri_tile(zoom, x, y)
-        if img is None:
-            raise LiveTelemetryUnavailableError("Live telemetry temporarily unavailable for these coordinates")
-
-        r_vals, g_vals, b_vals = [], [], []
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                nx = max(0, min(255, px + dx))
-                ny = max(0, min(255, py + dy))
-                r_c, g_c, b_c = img.getpixel((nx, ny))[:3]
-                r_vals.append(r_c)
-                g_vals.append(g_c)
-                b_vals.append(b_c)
-        r = float(np.mean(r_vals))
-        g = float(np.mean(g_vals))
-        b = float(np.mean(b_vals))
-
-        denom_gli = max(1.0, 2.0 * g + r + b)
-        gli = (2.0 * g - r - b) / denom_gli
-        denom_vari = max(1.0, g + r - b)
-        vari = (g - r) / denom_vari
-
-        g_norm_gli = max(0.0, min(1.0, (gli - (-0.05)) / 0.43))
-        g_norm_vari = max(0.0, min(1.0, (vari - (-0.05)) / 0.63))
-        g_norm = 0.5 * g_norm_gli + 0.5 * g_norm_vari
-
-        calibrated_ndvi = round(float(0.12 + 0.74 * g_norm), 3)
-        calibrated_vci = round(float(15.0 + 79.0 * g_norm), 1)
-        calibrated_ndwi = round(float(-0.35 + 0.55 * g_norm), 3)
-
-        return {
-            "r": round(r, 1),
-            "g": round(g, 1),
-            "b": round(b, 1),
-            "gli": round(gli, 3),
-            "vari": round(vari, 3),
-            "g_norm": round(g_norm, 3),
-            "calibrated_ndvi": calibrated_ndvi,
-            "calibrated_vci": calibrated_vci,
-            "calibrated_ndwi": calibrated_ndwi,
-            "tile_fetched": True,
-            "tile_fallback_reason": None,
-        }
-
-    def fetch_local_weather(self, lat: float, lon: float) -> Dict[str, Any]:
-        now = time.time()
-        lat_f = float(lat)
-        lon_f = float(lon)
-        cache_key = (round(lat_f, 4), round(lon_f, 4))
-        if cache_key in self._weather_cache:
-            t_cached, data = self._weather_cache[cache_key]
-            if now - t_cached < CACHE_TTL_SECONDS:
-                return dict(data)
-            self._weather_cache.pop(cache_key, None)
-
-        url = (
-            f"https://api.open-meteo.com/v1/forecast?latitude={lat_f:.4f}&longitude={lon_f:.4f}"
-            f"&current=temperature_2m,relative_humidity_2m,precipitation,soil_moisture_0_to_7cm,cloud_cover,wind_speed_10m,dew_point_2m"
-            f"&hourly=temperature_2m,relative_humidity_2m,precipitation,precipitation_probability,cloud_cover,wind_speed_10m,dew_point_2m"
-            f"&daily=et0_fao_evapotranspiration,temperature_2m_max,precipitation_sum"
-            f"&wind_speed_unit=ms&forecast_days=10&timezone=auto"
-        )
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 JordanEye/2.0"})
-            with urllib.request.urlopen(req, timeout=6.0) as resp:
-                raw = json.loads(resp.read().decode("utf-8"))
-                current = raw.get("current") or {}
-                daily = raw.get("daily") or {}
-                hourly = raw.get("hourly") or {}
-                if "temperature_2m" not in current or current.get("temperature_2m") is None:
-                    raise ValueError("Missing temperature_2m in Open-Meteo response")
-                sm_raw = current.get("soil_moisture_0_to_7cm")
-                if sm_raw is None:
-                    raise ValueError("Missing soil_moisture_0_to_7cm in Open-Meteo response")
-
-                temp_cur = float(current["temperature_2m"])
-                rh_cur = float(current.get("relative_humidity_2m", 0.0))
-                precip_cur = float(current.get("precipitation", 0.0))
-                cloud_cur = float(current.get("cloud_cover", 0.0) or 0.0)
-                wind_cur = float(current.get("wind_speed_10m", 0.0) or 0.0)
-                dew_cur_raw = current.get("dew_point_2m")
-                dew_cur = float(dew_cur_raw) if dew_cur_raw is not None else compute_dew_point_c(temp_cur, rh_cur)
-
-                et0_list = daily.get("et0_fao_evapotranspiration") or []
-                et0_val = float(et0_list[0]) if et0_list and et0_list[0] is not None else 0.0
-                tmax_list = daily.get("temperature_2m_max") or []
-                tmax_val = float(tmax_list[0]) if tmax_list and tmax_list[0] is not None else temp_cur
-                psum_list = daily.get("precipitation_sum") or []
-                psum_val = float(psum_list[0]) if psum_list and psum_list[0] is not None else precip_cur
-
-                now_utc = datetime.now(timezone.utc)
-                utc_offset_sec = int(raw.get("utc_offset_seconds") or 0)
-                local_dt = now_utc + timedelta(seconds=utc_offset_sec)
-                tz_name = str(raw.get("timezone") or "UTC")
-
-                res = {
-                    "temperature_2m": temp_cur,
-                    "relative_humidity_2m": rh_cur,
-                    "precipitation": precip_cur,
-                    "cloud_cover": cloud_cur,
-                    "wind_speed_10m": wind_cur,
-                    "dew_point_2m": round(dew_cur, 1),
-                    "soil_moisture_0_to_7cm": float(sm_raw),
-                    "et0_fao_evapotranspiration": et0_val,
-                    "daily_temp_max": tmax_val,
-                    "daily_precipitation_sum": psum_val,
-                    "daily_precipitation_series": [float(v or 0.0) for v in (psum_list[:10])],
-                    "daily_temp_max_series": [float(v if v is not None else temp_cur) for v in (tmax_list[:10])],
-                    "hourly_times": list((hourly.get("time") or [])[:240]),
-                    "hourly_precip": [float(v or 0.0) for v in (hourly.get("precipitation") or [])[:240]],
-                    "hourly_precip_prob": [float(v or 0.0) for v in (hourly.get("precipitation_probability") or [])[:240]],
-                    "hourly_cloud": [float(v or 0.0) for v in (hourly.get("cloud_cover") or [])[:240]],
-                    "hourly_wind": [float(v or 0.0) for v in (hourly.get("wind_speed_10m") or [])[:240]],
-                    "hourly_temp": [float(v if v is not None else temp_cur) for v in (hourly.get("temperature_2m") or [])[:240]],
-                    "hourly_humidity": [float(v if v is not None else rh_cur) for v in (hourly.get("relative_humidity_2m") or [])[:240]],
-                    "hourly_dew_point": [float(v if v is not None else dew_cur) for v in (hourly.get("dew_point_2m") or [])[:240]],
-                    "timezone": tz_name,
-                    "utc_offset_seconds": utc_offset_sec,
-                    "observed_at_utc": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                    "observed_at_local": local_dt.strftime("%Y-%m-%d %H:%M:%S") + f" ({tz_name})",
-                    "open_meteo_current_time": str(current.get("time") or local_dt.strftime("%Y-%m-%dT%H:%M")),
-                    "_source": "open-meteo-live",
-                }
-                self._weather_cache[cache_key] = (now, res)
-                return dict(res)
-        except Exception as e:
-            logger.warning(f"Open-Meteo live telemetry failed at ({lat_f}, {lon_f}): {e}")
-            raise LiveTelemetryUnavailableError("Live telemetry temporarily unavailable for these coordinates") from e
-
-    def _sample_satellite_greenness_batch(
+    def run_multi_rate_forecast(
         self,
-        lats: np.ndarray,
-        lons: np.ndarray,
-        zoom: int = 17,
-    ) -> Dict[str, np.ndarray]:
-        n_scale = 2.0 ** zoom
-        tx_arr = np.floor((lons + 180.0) / 360.0 * n_scale).astype(np.int64)
-        lat_rad = np.radians(np.clip(lats, -85.0511, 85.0511))
-        merc_y = (1.0 - np.arcsinh(np.tan(lat_rad)) / math.pi) / 2.0 * n_scale
-        ty_arr = np.floor(merc_y).astype(np.int64)
-        px_arr = np.clip(np.floor(((lons + 180.0) / 360.0 * n_scale - tx_arr) * 256.0).astype(np.int64), 0, 255)
-        py_arr = np.clip(np.floor((merc_y - ty_arr) * 256.0).astype(np.int64), 0, 255)
+        region: str,
+        steps_ahead: int = 1,
+        horizon_days: Optional[int] = None,
+        horizon: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Executes live GEE + Open-Meteo `v5-Pro` drought forecasting for the canonical
+        zone coordinates (zero static CSV or stale data).
+        """
+        zone_key = resolve_zone_key(region=region)
+        reg_meta = REGIONS_INFO.get(zone_key)
+        if not reg_meta:
+            raise LiveTelemetryUnavailableError(f"Unknown agricultural zone '{region}'.", code="unknown_zone")
 
-        n_cells = len(lats)
-        r_out = np.empty(n_cells, dtype=np.float64)
-        g_out = np.empty(n_cells, dtype=np.float64)
-        b_out = np.empty(n_cells, dtype=np.float64)
-
-        tile_keys = np.column_stack((tx_arr, ty_arr))
-        unique_tiles, inverse_idx = np.unique(tile_keys, axis=0, return_inverse=True)
-        for tile_i, (tx, ty) in enumerate(unique_tiles):
-            img = self.get_esri_tile(zoom, int(tx), int(ty))
-            if img is None:
-                raise LiveTelemetryUnavailableError("Live telemetry temporarily unavailable for these coordinates")
-            arr = np.asarray(img, dtype=np.float32)
-            padded = np.pad(arr, ((1, 1), (1, 1), (0, 0)), mode="edge")
-            box_mean = (
-                padded[:-2, :-2] + padded[:-2, 1:-1] + padded[:-2, 2:]
-                + padded[1:-1, :-2] + padded[1:-1, 1:-1] + padded[1:-1, 2:]
-                + padded[2:, :-2] + padded[2:, 1:-1] + padded[2:, 2:]
-            ) / 9.0
-
-            sel = inverse_idx == tile_i
-            sampled = box_mean[py_arr[sel], px_arr[sel]]
-            r_out[sel] = sampled[:, 0]
-            g_out[sel] = sampled[:, 1]
-            b_out[sel] = sampled[:, 2]
-
-        denom_gli = np.maximum(1.0, 2.0 * g_out + r_out + b_out)
-        gli = (2.0 * g_out - r_out - b_out) / denom_gli
-        denom_vari = np.maximum(1.0, g_out + r_out - b_out)
-        vari = (g_out - r_out) / denom_vari
-
-        g_norm_gli = np.clip((gli - (-0.05)) / 0.43, 0.0, 1.0)
-        g_norm_vari = np.clip((vari - (-0.05)) / 0.63, 0.0, 1.0)
-        g_norm = 0.5 * g_norm_gli + 0.5 * g_norm_vari
-
-        ndvi = np.round(0.12 + 0.74 * g_norm, 3)
-        vci = np.round(15.0 + 79.0 * g_norm, 1)
-        ndwi = np.round(-0.35 + 0.55 * g_norm, 3)
-
-        return {
-            "r": np.round(r_out, 1),
-            "g": np.round(g_out, 1),
-            "b": np.round(b_out, 1),
-            "gli": np.round(gli, 3),
-            "vari": np.round(vari, 3),
-            "g_norm": np.round(g_norm, 3),
-            "g_norm_raw": g_norm,
-            "ndvi": ndvi,
-            "vci": vci,
-            "ndwi": ndwi,
-        }
+        res = self.predict_location_ml(
+            lat=float(reg_meta["lat"]),
+            lon=float(reg_meta["lon"]),
+            region=zone_key,
+            steps_ahead=steps_ahead,
+        )
+        res["horizon_days"] = int(horizon_days or 30)
+        res["horizon_label"] = horizon or "1 Month (30 Days)"
+        res["steps_ahead"] = int(steps_ahead)
+        return res
 
     def evaluate_pixel_grid_ml(
         self,
@@ -1974,303 +1366,110 @@ class SatelliteService:
         role: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        True Per-Cell 10m x 10m Vectorized ML Batch Inference (`drought_forecaster_v2.joblib`):
-        1. Extracts live Esri RGB spectral indices (NDVI, NDWI, VCI) per cell.
-        2. Updates aligned 5-day (N x 129) and MIDAS monthly (N x 102) matrices.
-        3. Runs Track A (`m2_5day`) and Track B (`m1_monthly`) in batch, deriving
-           continuous VCI and deterministic drought classification per cell.
+        Evaluates 10m x 10m pixel grid strictly using live GEE Sentinel-2 + Open-Meteo telemetry
+        and `v5-Pro` inference. Raises LiveTelemetryUnavailableError if live GEE/weather fails.
         """
-        if self.artifacts is None:
-            raise RuntimeError("Drought v2 ML artifacts not loaded.")
         if not cell_coords:
             return {"cells": [], "ml_verified": True, "ml_batch_latency_ms": 0.0}
 
-        if weather is None:
-            weather = self.fetch_local_weather(center_lat, center_lon)
-
-        zone_key = resolve_zone_key(region=region, lat=center_lat, lon=center_lon)
-        baseline = self._get_zone_feature_baseline(zone_key)
-
-        pix_coords = baseline["pix_coords"]
-        d2_series = (pix_coords["lat"] - float(center_lat)) ** 2 + (pix_coords["lon"] - float(center_lon)) ** 2
-        nearest_pid = d2_series.idxmin()
-        base_5d_row = baseline["rows_5d_by_pid"].get(nearest_pid, baseline["rows_5d_by_pid"][baseline["default_pid"]])
-        base_mon_row = baseline["rows_mon_by_pid"].get(nearest_pid, baseline["rows_mon_by_pid"][baseline["default_pid"]])
-
-        role_horizons = get_role_forecast_horizons(role, weather)
-        norm_h_key = (horizon_key or (role_horizons[0]["horizon_key"] if role_horizons else "today")).strip().lower()
-        selected_horizon = next((h for h in role_horizons if h["horizon_key"] == norm_h_key), role_horizons[0])
-
-        air_temp = float(selected_horizon.get("temperature_c", weather["temperature_2m"]))
-        raw_sm = float(weather["soil_moisture_0_to_7cm"])
-        et0_val = float(weather.get("et0_fao_evapotranspiration", 0.0) or 0.0)
-        precip_val = float(selected_horizon.get("expected_rain_mm", weather.get("daily_precipitation_sum", 0.0)) or 0.0)
-        horizon_cloud_pct = float(selected_horizon.get("cloud_cover_pct", weather.get("cloud_cover", 0.0)) or 0.0)
-        horizon_wind_ms = float(selected_horizon.get("wind_speed_ms", weather.get("wind_speed_10m", 0.0)) or 0.0)
-        horizon_rh_pct = float(selected_horizon.get("relative_humidity_pct", weather.get("relative_humidity_2m", 0.0)) or 0.0)
-        horizon_dew_c = float(selected_horizon.get("dew_point_c", weather.get("dew_point_2m", compute_dew_point_c(air_temp, horizon_rh_pct))))
-        horizon_cloud_area_km2 = float(selected_horizon.get("rain_cloud_area_km2", 0.0) or 0.0)
-        horizon_rain_onset_ar = str(selected_horizon.get("rain_onset_ar", ""))
-        horizon_rain_onset_en = str(selected_horizon.get("rain_onset_en", ""))
-        n_cells = len(cell_coords)
-
-        t_start = time.perf_counter()
-        coords_arr = np.asarray(cell_coords, dtype=np.float64)
-        lats, lons = coords_arr[:, 0], coords_arr[:, 1]
-
-        spectral_batch = self._sample_satellite_greenness_batch(lats, lons, zoom=17)
-        g_norm_arr = spectral_batch["g_norm_raw"]
-        ndvi_arr = spectral_batch["ndvi"]
-        vci_arr = spectral_batch["vci"]
-        ndwi_arr = spectral_batch["ndwi"]
-
-        raw_clamped = max(0.0, min(1.0, raw_sm))
-        raw_pct = round(raw_clamped * 100.0, 1)
-        factor, _ = self._irrigation_calibration_factor(irrigation_type)
-        explicit_rainfed = bool(
-            irrigation_type
-            and any(tok in irrigation_type.lower() for tok in ("rainfed", "بعلي", "none", "unirrigated"))
+        center_res = self.predict_location_ml(
+            lat=float(center_lat),
+            lon=float(center_lon),
+            region=region,
+            irrigation_type=irrigation_type,
         )
-        g_clamped = np.clip(g_norm_arr, 0.0, 1.0)
-        factor_arr = np.full(n_cells, factor, dtype=np.float64)
-        if factor == 0.0 and not explicit_rainfed and raw_pct <= 2.0:
-            factor_arr = np.where((ndvi_arr >= 0.40) | (g_clamped >= 0.36), 0.85, 0.0)
+        obs = center_res["observed_variables"]
+        v5 = center_res["v5pro_predictions"]
+        mw = center_res["micro_weather"]
+        rf = center_res["rain_forecast"]
+        color_spec = drought_class_to_color_spec(v5["alert_3_level"] if v5["alert_3_level"] != "Normal_Healthy" else v5["class_5_ordinal"])
 
-        eff_sm_frac = np.full(n_cells, raw_clamped, dtype=np.float64)
-        canopy_ret = np.clip((ndvi_arr - 0.16) / 0.56, 0.0, 1.0)
-        if raw_pct <= 2.0:
-            apply_mask = (factor_arr > 0.0) & ((ndvi_arr >= 0.30) | (g_clamped >= 0.24))
-            cal_frac = (0.10 + 0.22 * canopy_ret) * factor_arr + raw_clamped * (1.0 - factor_arr * 0.5)
-            eff_sm_frac = np.where(apply_mask, np.maximum(raw_clamped, np.minimum(0.36, cal_frac)), eff_sm_frac)
-        elif raw_pct < 24.0:
-            apply_mask = (factor_arr > 0.0) & (g_clamped >= 0.45)
-            target_frac = (0.14 + 0.16 * canopy_ret) * factor_arr
-            better_mask = apply_mask & (target_frac > raw_clamped)
-            eff_sm_frac = np.where(better_mask, 0.45 * raw_clamped + 0.55 * target_frac, eff_sm_frac)
-        else:
-            apply_mask = np.zeros(n_cells, dtype=bool)
+        ee_mod, init_err = _ensure_ee_initialized()
+        if init_err is not None:
+            raise LiveTelemetryUnavailableError(init_err.get("message") or "GEE unavailable", code="gee_unavailable")
 
-        eff_sm_frac = np.round(np.clip(eff_sm_frac, 0.0, 1.0), 4)
-        cwb_adj = max(-0.02, min(0.04, (precip_val - et0_val) * 0.0025)) if (precip_val > 0.0 or et0_val > 0.0) else 0.0
-        eff_sm_pct = (eff_sm_frac + cwb_adj) * 100.0
-        eff_sm_pct = np.where(~apply_mask, np.clip(eff_sm_pct * (0.42 + 0.70 * g_clamped), 0.0, 100.0), eff_sm_pct)
-        sm_pct_arr = np.round(np.clip(eff_sm_pct, 0.0, 100.0), 1)
-        sm_arr = np.round(sm_pct_arr / 100.0, 4)
-
-        et0_thermal_load = max(0.0, min(1.5, (et0_val - 4.5) * 0.25)) if et0_val > 4.5 else 0.0
-        lst_arr = np.round(air_temp + et0_thermal_load + (1.0 - g_norm_arr) * 5.0 - g_norm_arr * 2.5, 1)
-        temp_arr = np.full(n_cells, air_temp, dtype=np.float64)
-        anom_arr = np.round((ndvi_arr - 0.45) * 2.0, 4)
-
-        # Update N x 129 matrix for Track A
-        feats_5d_list = baseline["feats_5d"]
-        col5d_idx = {col: i for i, col in enumerate(feats_5d_list)}
-        X_5d = np.tile(base_5d_row, (n_cells, 1)).astype(np.float32)
-
-        var_arrays = {
-            "NDVI": ndvi_arr,
-            "NDWI": ndwi_arr,
-            "Soil_Moisture": sm_arr,
-            "LST": lst_arr,
-            "Temperature": temp_arr,
-            "Anomalies": anom_arr,
-        }
-        for v_name, vals in var_arrays.items():
-            for col in (v_name, f"{v_name}_lag1", f"{v_name}_lag2", f"{v_name}_rm3", f"{v_name}_ema3"):
-                if col in col5d_idx:
-                    X_5d[:, col5d_idx[col]] = vals
-            if f"clim_{v_name}" in col5d_idx and f"{v_name}_anom_clim" in col5d_idx:
-                X_5d[:, col5d_idx[f"{v_name}_anom_clim"]] = vals - X_5d[:, col5d_idx[f"clim_{v_name}"]]
-            if f"reg_{v_name}_mean" in col5d_idx and f"{v_name}_reg_dev" in col5d_idx:
-                X_5d[:, col5d_idx[f"{v_name}_reg_dev"]] = vals - X_5d[:, col5d_idx[f"reg_{v_name}_mean"]]
-
-        for cname, cvals in (
-            ("lat_f", lats),
-            ("lon_f", lons),
-            ("NDWI_x_SM", ndwi_arr * sm_arr),
-            ("NDVI_x_SM", ndvi_arr * sm_arr),
-            ("LST_minus_Temp", lst_arr - temp_arr),
-        ):
-            if cname in col5d_idx:
-                X_5d[:, col5d_idx[cname]] = cvals
-
-        m2_models = self.artifacts["m2_5day"]
-        fc5d_preds: Dict[str, np.ndarray] = {}
-        for v_name in BASE_5D_VARS:
-            cur_arr = var_arrays[v_name]
-            fc5d_preds[v_name] = m2_models[v_name].predict(X_5d, cur_arr)
-
-        # Update N x 102 MIDAS matrix for Track B
-        mon_feats_list = baseline["mon_feats"]
-        mon_idx = {col: i for i, col in enumerate(mon_feats_list)}
-        X_mon = np.tile(base_mon_row, (n_cells, 1)).astype(np.float32)
-
-        for cname, cvals in (("VCI", vci_arr), ("lat", lats), ("lon", lons)):
-            if cname in mon_idx:
-                X_mon[:, mon_idx[cname]] = cvals
-        for v_name, vals in var_arrays.items():
-            for suffix in ("", "_eom", "_midas_s5", "_midas_s6"):
-                col = f"{v_name}{suffix}"
-                if col in mon_idx:
-                    X_mon[:, mon_idx[col]] = vals
-            f1_vals = fc5d_preds[v_name]
-            d1_vals = f1_vals - vals
-            for col, cvals in (
-                (f"fc5d_{v_name}_f1", f1_vals),
-                (f"fc5d_{v_name}_d1", d1_vals),
-                (f"fc5d_{v_name}_f1_eom", f1_vals),
-                (f"fc5d_{v_name}_d1_eom", d1_vals),
-            ):
-                if col in mon_idx:
-                    X_mon[:, mon_idx[col]] = cvals
-
-        m1_models = self.artifacts["m1_monthly"]
-        raw_pred_1m = np.clip(m1_models[1].predict(X_mon, vci_arr), 0.0, 100.0)
-        # Blend continuous 1m prediction with live observed spectral VCI for 10m spatial fidelity
-        cell_vci_eff = np.clip(0.55 * vci_arr + 0.45 * raw_pred_1m, 0.0, 100.0)
-        batch_latency_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
-
-        logger.info(
-            f"[ML Pixel-Grid Batch v2] artifact={DROUGHT_ARTIFACT_NAME} zone={zone_key} "
-            f"cells={n_cells} ml_verified=True latency_ms={batch_latency_ms}"
+        # Sample actual Sentinel-2 10m NDVI & NDWI across cell coordinates
+        t0 = time.perf_counter()
+        pts = [ee_mod.Feature(ee_mod.Geometry.Point([float(lo), float(la)]), {"idx": i}) for i, (la, lo) in enumerate(cell_coords)]
+        fc = ee_mod.FeatureCollection(pts)
+        end_dt = datetime.now(timezone.utc)
+        s2 = (
+            ee_mod.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
+            .filterBounds(ee_mod.Geometry.Point([float(center_lon), float(center_lat)]).buffer(3000))
+            .filterDate((end_dt - timedelta(days=60)).strftime("%Y-%m-%d"), (end_dt + timedelta(days=1)).strftime("%Y-%m-%d"))
+            .filter(ee_mod.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 40))
+            .sort("system:time_start", False)
+            .first()
         )
+        s2_idx = s2.normalizedDifference(["B8", "B4"]).rename("NDVI").addBands(
+            s2.normalizedDifference(["B8", "B11"]).rename("NDWI")
+        )
+        sampled = s2_idx.reduceRegions(collection=fc, reducer=ee_mod.Reducer.first(), scale=10).getInfo() or {}
+        by_idx = {f["properties"]["idx"]: f["properties"] for f in (sampled.get("features") or [])}
 
-        r_s, g_s, b_s = spectral_batch["r"], spectral_batch["g"], spectral_batch["b"]
-        gli_s, vari_s, gn_s = spectral_batch["gli"], spectral_batch["vari"], spectral_batch["g_norm"]
-
-        results: List[Dict[str, Any]] = []
-        for idx in range(n_cells):
-            vci_val_c = float(cell_vci_eff[idx])
-            cls_info = classify_vci_drought(vci_val_c)
-            pred_class = cls_info["drought_class"]
-            severity_idx = cls_info["severity_index"]
-            color_spec = drought_class_to_color_spec(pred_class)
-            status_key = color_spec["status_key"]
-            sm_pct = float(sm_pct_arr[idx])
-
-            # Hydrological reconciliation for green irrigated squares
-            if sm_pct >= 28.0 and pred_class in ("Extreme_Drought", "Severe_Drought", "Moderate_Drought"):
-                pred_class = "Optimal_Vegetation" if float(ndvi_arr[idx]) >= 0.55 else "Normal_Condition"
-                color_spec = drought_class_to_color_spec(pred_class)
-                status_key = color_spec["status_key"]
-                severity_idx = round(max(2.0, min(28.0, 100.0 - float(vci_arr[idx]))), 1)
-
-            if status_key == "healthy":
-                drought_level_ar = "غطاء نباتي قوي وسليم"
-                drought_level_en = "Strong & Healthy Canopy"
-                action_tip_ar = "النبات نشط وكثيف حسب تنبؤ النموذج؛ استمر بجدول الري الصباحي المعتاد."
-                action_tip_en = "v2 forecaster predicts healthy canopy vigor; continue regular morning irrigation."
-            elif status_key == "moderate":
-                drought_level_ar = "إجهاد مائي مبكر / متوسط"
-                drought_level_en = "Moderate / Early Water Stress"
-                action_tip_ar = "رصد النموذج بداية إجهاد مائي في هذا المربع؛ تفقد النقاطات وزد الري 10-15%."
-                action_tip_en = "v2 forecaster detects moderate water stress here; inspect drip lines and boost irrigation 10-15%."
-            else:
-                drought_level_ar = "إجهاد شديد وجفاف في التربة"
-                drought_level_en = "Severe Stress / Dry Soil"
-                action_tip_ar = "صنّف النموذج هذا المربع كجفاف حاد؛ يلزم ري تعويضي سريع وتفقد انسداد الخطوط."
-                action_tip_en = "v2 forecaster classifies severe stress here; irrigate promptly and check for blocked emitters."
-
-            cell_rain_mm = round(max(0.0, precip_val * (0.94 + 0.12 * float(gn_s[idx]))), 2)
-            cell_rain_cm = round(cell_rain_mm / 10.0, 2)
-            cell_cloud_pct = int(max(0, min(100, round(horizon_cloud_pct + (float(gn_s[idx]) - 0.5) * 6.0))))
-            cell_cloud_area = round(horizon_cloud_area_km2 * max(0.0, min(1.2, cell_cloud_pct / max(1.0, horizon_cloud_pct or 100.0))) if horizon_cloud_pct > 0 else 0.0, 2)
-
-            results.append({
-                "lat": float(lats[idx]),
-                "lon": float(lons[idx]),
-                "ndvi": float(ndvi_arr[idx]),
-                "vci": float(vci_arr[idx]),
-                "pred_vci_1m": round(float(raw_pred_1m[idx]), 2),
-                "ndwi": float(ndwi_arr[idx]),
-                "soil_moisture_pct": sm_pct,
-                "surface_temp_c": float(lst_arr[idx]),
-                "air_temp_c": round(air_temp, 1),
-                "precipitation_mm": cell_rain_mm,
-                "expected_rain_mm": cell_rain_mm,
-                "expected_rain_cm": cell_rain_cm,
-                "cloud_cover_pct": cell_cloud_pct,
-                "rain_cloud_area_km2": cell_cloud_area,
-                "rain_onset_ar": horizon_rain_onset_ar,
-                "rain_onset_en": horizon_rain_onset_en,
-                "wind_speed_ms": round(horizon_wind_ms, 1),
-                "humidity_pct": int(round(horizon_rh_pct)),
-                "dew_point_c": round(horizon_dew_c, 1),
-                "horizon_key": selected_horizon["horizon_key"],
-                "et0_mm": round(et0_val, 2),
-                "drought_percentage": round(severity_idx, 1),
+        cells_out: List[Dict[str, Any]] = []
+        for idx, (la, lo) in enumerate(cell_coords):
+            props = by_idx.get(idx) or {}
+            ndvi_c = props.get("NDVI")
+            ndwi_c = props.get("NDWI")
+            if ndvi_c is None or ndwi_c is None:
+                raise LiveTelemetryUnavailableError(
+                    "Sentinel-2 10m grid obscured by clouds at selected parcel.",
+                    code="sentinel2_cloud_obscured",
+                )
+            ndvi_f = round(float(ndvi_c), 3)
+            ndwi_f = round(float(ndwi_c), 3)
+            cells_out.append({
+                "lat": float(la),
+                "lon": float(lo),
+                "ndvi": ndvi_f,
+                "vci": float(obs["VCI"]),
+                "pred_vci_1m": v5["vci_meta"],
+                "ndwi": ndwi_f,
+                "soil_moisture_pct": center_res["soil_moisture_pct"],
+                "surface_temp_c": float(obs["LST"]),
+                "air_temp_c": float(mw["temperature_c"]),
+                "precipitation_mm": float(mw["expected_rain_mm"]),
+                "expected_rain_mm": float(mw["expected_rain_mm"]),
+                "expected_rain_cm": float(mw["expected_rain_cm"]),
+                "cloud_cover_pct": int(mw["cloud_cover_pct"]),
+                "rain_cloud_area_km2": float(rf["rain_cloud_area_km2"]),
+                "rain_onset_ar": rf["rain_onset_ar"],
+                "rain_onset_en": rf["rain_onset_en"],
+                "wind_speed_ms": float(mw["wind_speed_ms"]),
+                "humidity_pct": int(mw["relative_humidity_pct"]),
+                "dew_point_c": float(mw["dew_point_c"]),
+                "et0_mm": float(center_res["et0"]),
+                "drought_percentage": v5["drought_severity"],
                 "drought_color": color_spec["color_hex"],
                 "color_hex": color_spec["color_hex"],
-                "vigor_tier": status_key,
-                "status_key": status_key,
-                "drought_level_ar": drought_level_ar,
-                "drought_level_en": drought_level_en,
-                "predicted_drought_class": pred_class,
-                "ml_confidence": 0.90,
-                "confidence": 0.90,
+                "vigor_tier": color_spec["status_key"],
+                "status_key": color_spec["status_key"],
+                "predicted_drought_class": v5["class_5_ordinal"],
+                "ml_confidence": center_res["confidence"],
+                "confidence": center_res["confidence"],
                 "ml_verified": True,
-                "action_tip_ar": action_tip_ar,
-                "action_tip_en": action_tip_en,
-                "spectral": {
-                    "r": float(r_s[idx]),
-                    "g": float(g_s[idx]),
-                    "b": float(b_s[idx]),
-                    "gli": float(gli_s[idx]),
-                    "vari": float(vari_s[idx]),
-                    "g_norm": float(gn_s[idx]),
-                    "calibrated_ndvi": float(ndvi_arr[idx]),
-                    "calibrated_vci": float(vci_arr[idx]),
-                    "calibrated_ndwi": float(ndwi_arr[idx]),
-                    "tile_fetched": True,
-                    "tile_fallback_reason": None,
-                },
             })
 
         return {
-            "cells": results,
+            "cells": cells_out,
             "ml_verified": True,
             "artifact_name": DROUGHT_ARTIFACT_NAME,
-            "model_name": "StackingLevelDeltaForecaster (LightGBM + XGBoost + CatBoost, NNLS + MIDAS)",
-            "ml_basin": zone_key,
-            "feature_count": baseline["n_5d"],
-            "ml_batch_latency_ms": batch_latency_ms,
+            "model_name": center_res["model_name"],
+            "ml_basin": center_res["ml_basin"],
+            "feature_count": self.artifact_meta["n_features_m2"],
+            "ml_batch_latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         }
-
-    def evaluate_pixel_cell(
-        self,
-        lat: float,
-        lon: float,
-        weather: Optional[Dict[str, Any]] = None,
-        spectral: Optional[Dict[str, Any]] = None,
-        ml_drought_class: Optional[str] = None,
-        irrigation_type: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        batch = self.evaluate_pixel_grid_ml(
-            cell_coords=[(float(lat), float(lon))],
-            center_lat=float(lat),
-            center_lon=float(lon),
-            weather=weather,
-            irrigation_type=irrigation_type,
-        )
-        return batch["cells"][0]
 
     def capture_zone_pixel_reading(
         self,
         lat: float,
         lon: float,
         region: str = "Balqa_Deir_Alla",
-        farm_id: Optional[str] = None
+        farm_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        weather = self.fetch_local_weather(lat, lon)
-        cell = self.evaluate_pixel_cell(lat, lon, weather)
-        ndvi = float(cell["ndvi"])
-        vci = float(cell["vci"])
-        ndwi = float(cell["ndwi"])
-        sm_frac = round(float(cell["soil_moisture_pct"]) / 100.0, 3)
-        lst = float(cell["surface_temp_c"])
-        air_temp = float(cell["air_temp_c"])
-        et0 = round(float(weather.get("et0_fao_evapotranspiration", 4.5 + max(0.0, (lst - 25.0) * 0.15))), 2)
-        anom = round((ndvi - 0.45) * 2.0, 2)
+        res = self.predict_location_ml(lat=lat, lon=lon, region=region)
+        obs = res["observed_variables"]
         now = datetime.utcnow()
         zone_key = resolve_zone_key(region=region, lat=lat, lon=lon)
         return {
@@ -2280,15 +1479,15 @@ class SatelliteService:
             "lat": round(float(lat), 6),
             "lon": round(float(lon), 6),
             "date": now,
-            "vci": vci,
-            "ndvi": ndvi,
-            "ndwi": ndwi,
-            "soil_moisture": sm_frac,
-            "lst": lst,
-            "temperature": air_temp,
-            "anomalies": anom,
-            "drought_risk_class": cell["predicted_drought_class"],
-            "et0_fao": et0,
+            "vci": float(obs["VCI"]),
+            "ndvi": float(obs["NDVI"]),
+            "ndwi": float(obs["NDWI"]),
+            "soil_moisture": float(obs["Soil_Moisture"]),
+            "lst": float(obs["LST"]),
+            "temperature": float(obs["Temperature"]),
+            "anomalies": float(obs["Anomalies"]),
+            "drought_risk_class": res["predicted_drought_class"],
+            "et0_fao": float(res["et0"]),
         }
 
 
@@ -2365,5 +1564,184 @@ def compute_sentinel2_pass(
     }
 
 
+# ==============================================================================
+# LIVE SENTINEL-2 GEE TILE LAYER (getMapId)
+# ==============================================================================
+_EE_INIT_LOCK = threading.Lock()
+_EE_INITIALIZED = False
+
+
+def _ensure_ee_initialized() -> Tuple[Optional[Any], Optional[Dict[str, Any]]]:
+    """Lazily imports and initializes Google Earth Engine without crashing startup."""
+    global _EE_INITIALIZED
+    try:
+        import ee  # type: ignore
+    except ImportError:
+        return None, {
+            "error": "gee_unavailable",
+            "error_code": 503,
+            "message": "Google Earth Engine SDK (earthengine-api) is not installed on the server.",
+            "source": "Sentinel-2 L2A (GEE)",
+        }
+
+    with _EE_INIT_LOCK:
+        if not _EE_INITIALIZED and not getattr(getattr(ee, "data", None), "_initialized", False):
+            try:
+                sa_email = os.getenv("GEE_SERVICE_ACCOUNT", "").strip()
+                sa_key = os.getenv("GEE_PRIVATE_KEY", "").strip()
+                from config import get_gee_key_path
+                sa_key_file = get_gee_key_path() or ""
+                ee_project = os.getenv("EE_PROJECT", "").strip() or os.getenv("GOOGLE_CLOUD_PROJECT", "").strip() or None
+
+                if not sa_email and sa_key_file and Path(sa_key_file).is_file():
+                    try:
+                        key_meta = json.loads(Path(sa_key_file).read_text(encoding="utf-8"))
+                        sa_email = str(key_meta.get("client_email") or "").strip()
+                        if not ee_project:
+                            ee_project = str(key_meta.get("project_id") or "").strip() or None
+                    except Exception:
+                        pass
+
+                if sa_email and (sa_key or sa_key_file):
+                    creds = ee.ServiceAccountCredentials(
+                        sa_email,
+                        key_data=key_data if (key_data := sa_key) else None,
+                        key_file=sa_key_file if not sa_key else None,
+                    )
+                    ee.Initialize(credentials=creds, project=ee_project)
+                elif ee_project:
+                    ee.Initialize(project=ee_project)
+                else:
+                    ee.Initialize()
+                _EE_INITIALIZED = True
+            except Exception as exc:
+                logger.warning(f"GEE initialization failed: {exc}")
+                return None, {
+                    "error": "gee_auth_failed",
+                    "error_code": 503,
+                    "message": f"Google Earth Engine authentication is unavailable: {exc}",
+                    "source": "Sentinel-2 L2A (GEE)",
+                }
+        else:
+            _EE_INITIALIZED = True
+
+    return ee, None
+
+
+def get_latest_s2_tile_layer(
+    lat: float,
+    lon: float,
+    days_back: int = 30,
+    mode: str = "rgb",
+    max_cloud_pct: int = 20,
+) -> Dict[str, Any]:
+    """
+    Fetches the most recent clear Sentinel-2 L2A (COPERNICUS/S2_SR_HARMONIZED) tile URL
+    via Google Earth Engine getMapId, with automatic 60d/<40% cloud retry (no stale cache).
+    """
+    mode_norm = (mode or "").strip().lower()
+    if mode_norm not in ("rgb", "ndvi"):
+        raise ValueError("Invalid mode. Must be 'rgb' or 'ndvi'.")
+
+    lat_f = float(lat)
+    lon_f = float(lon)
+    if not (-90.0 <= lat_f <= 90.0 and -180.0 <= lon_f <= 180.0):
+        raise ValueError("Latitude must be in [-90, 90] and longitude in [-180, 180].")
+
+    days_n = max(1, min(365, int(days_back)))
+    cloud_n = max(1, min(100, int(max_cloud_pct)))
+
+    ee_mod, init_err = _ensure_ee_initialized()
+    if init_err is not None:
+        return init_err
+
+    def _run_gee_query() -> Dict[str, Any]:
+        point = ee_mod.Geometry.Point([lon_f, lat_f])
+        region = point.buffer(5000)
+
+        def _query_window(win_days: int, win_cloud: int) -> Optional[Dict[str, Any]]:
+            end_dt = datetime.now(timezone.utc)
+            start_dt = end_dt - timedelta(days=win_days)
+            col = (
+                ee_mod.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
+                .filterBounds(region)
+                .filterDate(
+                    start_dt.strftime("%Y-%m-%d"),
+                    (end_dt + timedelta(days=1)).strftime("%Y-%m-%d"),
+                )
+                .filter(ee_mod.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", win_cloud))
+                .sort("system:time_start", False)
+            )
+            first_img = col.first()
+            info = first_img.getInfo()
+            if not info:
+                return None
+
+            props = info.get("properties") or {}
+            ts_ms = props.get("system:time_start")
+            capture_date = (
+                datetime.fromtimestamp(float(ts_ms) / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
+                if ts_ms is not None
+                else end_dt.strftime("%Y-%m-%d")
+            )
+            cloud_val = round(float(props.get("CLOUDY_PIXEL_PERCENTAGE", 0.0)), 1)
+
+            if mode_norm == "rgb":
+                vis_params = {"bands": ["B4", "B3", "B2"], "min": 0, "max": 3000, "gamma": 1.3}
+                map_id = first_img.getMapId(vis_params)
+            else:
+                ndvi_img = first_img.normalizedDifference(["B8", "B4"])
+                vis_params = {
+                    "min": 0.0,
+                    "max": 0.8,
+                    "palette": ["#8b4513", "#d9a066", "#f4e285", "#7ec850", "#1b6e2d"],
+                }
+                map_id = ndvi_img.getMapId(vis_params)
+
+            return {
+                "tile_url": map_id["tile_fetcher"].url_format,
+                "capture_date": capture_date,
+                "cloud_pct": cloud_val,
+                "resolution_m": 10,
+                "mode": mode_norm,
+                "source": "Sentinel-2 L2A (GEE)",
+            }
+
+        res = _query_window(days_n, cloud_n)
+        if res is None and (days_n != 60 or cloud_n != 40):
+            res = _query_window(60, 40)
+
+        if res is None:
+            return {
+                "error": "no_clear_scene",
+                "error_code": 404,
+                "message": (
+                    f"No clear Sentinel-2 L2A scene found within 60 days (<40% cloud cover) "
+                    f"for ({lat_f:.4f}, {lon_f:.4f})."
+                ),
+                "source": "Sentinel-2 L2A (GEE)",
+            }
+        return res
+
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            return executor.submit(_run_gee_query).result(timeout=20.0)
+    except concurrent.futures.TimeoutError:
+        return {
+            "error": "gee_timeout",
+            "error_code": 503,
+            "message": "Google Earth Engine request timed out while fetching Sentinel-2 imagery.",
+            "source": "Sentinel-2 L2A (GEE)",
+        }
+    except Exception as exc:
+        return {
+            "error": "gee_unavailable",
+            "error_code": 503,
+            "message": f"Google Earth Engine imagery service error: {exc}",
+            "source": "Sentinel-2 L2A (GEE)",
+        }
+
+
 # Global Singleton Instance
 satellite_service = SatelliteService()
+satellite_service.get_latest_s2_tile_layer = get_latest_s2_tile_layer

@@ -16,6 +16,7 @@ Exposes endpoints for:
 from __future__ import annotations
 
 import base64
+import hmac
 import io
 import json
 import logging
@@ -30,7 +31,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile, status, Depends, Header, Query, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field, field_validator
 
@@ -43,11 +44,17 @@ from config import (
     ARABIC_CLASS_MAP,
     DROUGHT_ARTIFACT_NAME,
     DROUGHT_ARCHITECTURE_NAME,
+    DROUGHT_VERSION,
+    CNN_MODEL_PATH,
+    GOOGLE_CLIENT_ID,
+    GOOGLE_CLIENT_SECRET,
+    GOOGLE_REDIRECT_URI,
 )
 from satellite_service import (
     satellite_service,
     resolve_zone_key,
     compute_sentinel2_pass,
+    get_latest_s2_tile_layer,
     drought_class_to_color_spec,
     build_micro_weather_and_rain_summary,
     get_role_forecast_horizons,
@@ -84,6 +91,7 @@ from db_connection import (
     check_db_health,
     create_user,
     authenticate_user,
+    find_or_create_google_user,
     get_user_by_id,
     update_user_profile,
     update_user_password,
@@ -216,6 +224,28 @@ def _filter_payload_for_role(payload: Dict[str, Any], role: Optional[str]) -> Di
     if not role or role in ("researcher", "admin"):
         return payload
 
+    # Extract v5pro_predictions & live_readings safely before stripping acronyms
+    v5_raw = payload.get("v5pro_predictions")
+    ovars_src = payload.get("observed_variables") or payload.get("forecasted_variables") or {}
+    mw_src = payload.get("micro_weather") or {}
+    live_readings = None
+    if ovars_src or mw_src:
+        sm_v = ovars_src.get("Soil_Moisture")
+        sm_pct_lr = round(float(sm_v) * 100.0 if (sm_v is not None and float(sm_v) <= 1.0) else float(sm_v), 1) if sm_v is not None else payload.get("soil_moisture_pct")
+        live_readings = {
+            "vci": ovars_src.get("VCI"),
+            "ndvi": ovars_src.get("NDVI"),
+            "ndwi": ovars_src.get("NDWI"),
+            "soil_moisture_pct": sm_pct_lr,
+            "temperature_c": mw_src.get("temperature_c", ovars_src.get("Temperature")),
+            "rain_mm": mw_src.get("expected_rain_mm", ovars_src.get("daily_precipitation_mm", ovars_src.get("precipitation_mm"))),
+            "wind_speed_ms": mw_src.get("wind_speed_ms", ovars_src.get("wind_speed_ms")),
+            "humidity_pct": mw_src.get("relative_humidity_pct", ovars_src.get("relative_humidity_pct")),
+            "dew_point_c": mw_src.get("dew_point_c", ovars_src.get("dew_point_c")),
+            "capture_date": ovars_src.get("capture_date"),
+            "cloud_pct": ovars_src.get("cloud_pct", mw_src.get("cloud_cover_pct")),
+        }
+
     if role == "farmer":
         # Extract underlying values before stripping acronyms
         fvars = payload.get("forecasted_variables") or {}
@@ -224,7 +254,7 @@ def _filter_payload_for_role(payload: Dict[str, Any], role: Optional[str]) -> Di
         ndvi_raw = (
             fvars.get("NDVI") if fvars.get("NDVI") is not None
             else (ovars.get("NDVI") if ovars.get("NDVI") is not None
-                  else (tele.get("ndvi") if isinstance(tele, dict) and tele.get("ndvi") is not None else 0.45))
+                  else (tele.get("ndvi") if isinstance(tele, dict) and tele.get("ndvi") is not None else None))
         )
         sm_raw = (
             fvars.get("Soil_Moisture") if fvars.get("Soil_Moisture") is not None
@@ -241,25 +271,25 @@ def _filter_payload_for_role(payload: Dict[str, Any], role: Optional[str]) -> Di
         else:
             sm_pct = None
 
-        canopy = _canopy_plain_info(float(ndvi_raw))
+        canopy = _canopy_plain_info(float(ndvi_raw)) if ndvi_raw is not None else {"tier": "Unknown", "tier_ar": "—", "score": None, "exp_ar": "", "exp_en": ""}
         rec_water = payload.get("recommended_water_m3_per_dunum")
         liters_m2 = round(float(rec_water), 2) if rec_water is not None else payload.get("daily_water_liters_per_m2")
 
-        # Plain-language 5-day and monthly outlook summary for farmer (no technical acronyms)
-        f5d_raw = payload.get("forecast_5day") or {}
         fm_raw = payload.get("forecast_monthly_vci") or {}
-        sm_5d_pred = (f5d_raw.get("Soil_Moisture") or {}).get("predicted_5d")
-        temp_5d_pred = (f5d_raw.get("Temperature") or {}).get("predicted_5d")
-        sev_idx = fm_raw.get("drought_severity_idx")
-        cls_1m = fm_raw.get("drought_class_1m")
+        sev_idx = (v5_raw or {}).get("drought_severity", fm_raw.get("drought_severity_idx"))
+        cls_1m = (v5_raw or {}).get("class_5_ordinal", fm_raw.get("drought_class_1m"))
         cls_2m = fm_raw.get("drought_class_2m")
 
         filtered = _strip_acronyms_from_farmer_dict(payload)
+        if v5_raw:
+            filtered["v5pro_predictions"] = v5_raw
+        if live_readings:
+            filtered["live_readings"] = live_readings
         filtered.update({
             "role_view": "farmer",
             "farmer_outlook": {
-                "soil_moisture_5d_pct": round(float(sm_5d_pred) * 100.0, 1) if sm_5d_pred is not None else sm_pct,
-                "air_temp_5d_c": round(float(temp_5d_pred), 1) if temp_5d_pred is not None else None,
+                "soil_moisture_5d_pct": sm_pct,
+                "air_temp_5d_c": mw_src.get("temperature_c"),
                 "drought_severity_idx": sev_idx,
                 "outlook_1m_class": cls_1m,
                 "outlook_1m_ar": fm_raw.get("drought_class_1m_ar") or ARABIC_CLASS_MAP.get(cls_1m or "", ""),
@@ -376,11 +406,31 @@ def _overlap_conflict_response(exc: FarmOverlapConflictError) -> JSONResponse:
     )
 
 
-def get_current_user_token(credentials: Optional[HTTPAuthorizationCredentials] = Depends(security)) -> Optional[Dict[str, Any]]:
-    """Extracts and verifies signed HMAC session token from Authorization: Bearer <token>."""
-    if not credentials:
+def _unavailable_response(exc: LiveTelemetryUnavailableError, lat: Optional[float] = None, lon: Optional[float] = None) -> JSONResponse:
+    """Explicit JSON unavailability notice (zero invented or stale fallback values)."""
+    body: Dict[str, Any] = {
+        "status": "unavailable",
+        "reason": exc.reason,
+        "detail": exc.reason,
+        "code": exc.code,
+        "retryable": True,
+    }
+    if lat is not None:
+        body["lat"] = lat
+    if lon is not None:
+        body["lon"] = lon
+    return JSONResponse(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, content=body)
+
+
+def get_current_user_token(
+    request: Request,
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
+) -> Optional[Dict[str, Any]]:
+    """Extracts and verifies signed HMAC session token from Bearer header or HttpOnly session cookie."""
+    raw_tok = credentials.credentials if credentials else request.cookies.get("je_session_token")
+    if not raw_tok:
         return None
-    return verify_session_token(credentials.credentials)
+    return verify_session_token(raw_tok)
 
 
 # ==============================================================================
@@ -486,6 +536,7 @@ class AskResponse(BaseModel):
     action_summary: str = ""
     technical_details: str = ""
     sections: List[Dict[str, str]] = Field(default_factory=list)
+    guardrail_blocked: bool = False
     report_usage_audit: Dict[str, Any] = Field(default_factory=dict)
 
 
@@ -680,14 +731,41 @@ def api_auth_register(request: RegisterRequest):
     except ValueError as ve:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
     except Exception as e:
-        logger.error(f"Registration error: {e}")
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"فشل إنشاء الحساب: {str(e)}")
+        logger.error(f"Registration error: {e}", exc_info=True)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="فشل إنشاء الحساب. يرجى المحاولة لاحقاً.")
+
+
+def _is_https_request(request: Request) -> bool:
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "").split(",")[0].strip().lower()
+    return proto == "https"
+
+
+def _set_session_cookie(response: Response, request: Request, token: str) -> None:
+    response.set_cookie(
+        key="je_session_token",
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=_is_https_request(request),
+        max_age=86400 * 7,
+        path="/",
+    )
+
+
+def _clear_session_cookie(response: Response, request: Request) -> None:
+    response.delete_cookie(
+        key="je_session_token",
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=_is_https_request(request),
+    )
 
 
 @router.post("/auth/login", summary="Login with Phone/Email and Password")
-def api_auth_login(request: LoginRequest):
-    """Authenticates against PostgreSQL SYSTEM_USER password_hash and returns signed session token."""
-    user = authenticate_user(request.identifier, request.password)
+def api_auth_login(request_body: LoginRequest, request: Request, response: Response):
+    """Authenticates against PostgreSQL SYSTEM_USER password_hash and returns signed session token + HttpOnly cookie."""
+    user = authenticate_user(request_body.identifier, request_body.password)
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -695,6 +773,7 @@ def api_auth_login(request: LoginRequest):
         )
 
     token = create_session_token(user["user_id"], user["role"])
+    _set_session_cookie(response, request, token)
     return {
         "status": "success",
         "message": "تم تسجيل الدخول بنجاح",
@@ -704,9 +783,174 @@ def api_auth_login(request: LoginRequest):
 
 
 @router.post("/auth/logout", summary="Logout Active Session")
-def api_auth_logout():
-    """Cleans up active session cleanly."""
+def api_auth_logout(request: Request, response: Response):
+    """Cleans up active session and clears secure session cookie."""
+    _clear_session_cookie(response, request)
     return {"status": "success", "message": "تم تسجيل الخروج بنجاح."}
+
+
+class GoogleTokenLoginRequest(BaseModel):
+    credential: str = Field(..., min_length=10, description="Google OAuth2 ID token (JWT)")
+    role: str = Field(default="farmer", description="Default role if provisioning a new user")
+
+
+@router.get("/auth/google/config", summary="Get Google OAuth 2.0 Client Configuration")
+def api_google_oauth_config():
+    """Returns non-secret Google OAuth client configuration for the login UI."""
+    return {
+        "enabled": bool(GOOGLE_CLIENT_ID),
+        "oauth_code_flow_enabled": bool(GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET),
+        "client_id": GOOGLE_CLIENT_ID or "",
+    }
+
+
+def _verify_google_id_token(id_token_str: str) -> Dict[str, Any]:
+    if not GOOGLE_CLIENT_ID:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google OAuth 2.0 is not configured on the server.",
+        )
+    try:
+        from google.oauth2 import id_token as google_id_token
+        from google.auth.transport import requests as google_requests
+        idinfo = google_id_token.verify_oauth2_token(
+            id_token_str,
+            google_requests.Request(),
+            GOOGLE_CLIENT_ID,
+        )
+        if not idinfo.get("email_verified", False):
+            raise ValueError("Google account email is not verified.")
+        return idinfo
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning(f"Google ID token verification failed: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="تعذّر التحقق من رمز دخول Google.",
+        )
+
+
+@router.post("/auth/google", summary="Sign in with Google ID Token (OAuth 2.0)")
+def api_auth_google_id_token(payload: GoogleTokenLoginRequest, request: Request, response: Response):
+    """Verifies Google ID token, matches or provisions user in PostgreSQL, and issues session cookie + token."""
+    idinfo = _verify_google_id_token(payload.credential)
+    email = str(idinfo.get("email") or "").strip()
+    full_name = str(idinfo.get("name") or email.split("@")[0]).strip()
+    user = find_or_create_google_user(email=email, full_name=full_name, default_role=payload.role)
+    token = create_session_token(user["user_id"], user["role"])
+    _set_session_cookie(response, request, token)
+    return {
+        "status": "success",
+        "message": "تم تسجيل الدخول عبر Google بنجاح",
+        "token": token,
+        "user": user,
+    }
+
+
+@router.get("/auth/google/login", summary="Start Google OAuth 2.0 Authorization Code Redirect")
+def api_auth_google_redirect(request: Request, role: str = Query(default="farmer")):
+    """Redirects user to Google OAuth 2.0 consent screen with CSRF state cookie."""
+    if not GOOGLE_CLIENT_ID or not GOOGLE_CLIENT_SECRET:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google OAuth 2.0 is not configured on the server.",
+        )
+    import urllib.parse
+    state = secrets.token_urlsafe(24)
+    safe_role = role.strip().lower() if role.strip().lower() in ("farmer", "agronomist", "researcher") else "farmer"
+    redirect_uri = GOOGLE_REDIRECT_URI or str(request.url_for("api_auth_google_callback"))
+    params = urllib.parse.urlencode({
+        "client_id": GOOGLE_CLIENT_ID,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": "openid email profile",
+        "state": f"{state}:{safe_role}",
+        "access_type": "online",
+        "prompt": "select_account",
+    })
+    resp = RedirectResponse(url=f"https://accounts.google.com/o/oauth2/v2/auth?{params}", status_code=302)
+    resp.set_cookie(
+        "je_oauth_state",
+        state,
+        httponly=True,
+        samesite="lax",
+        secure=_is_https_request(request),
+        max_age=600,
+        path="/",
+    )
+    return resp
+
+
+@router.get("/auth/google/callback", name="api_auth_google_callback", summary="Google OAuth 2.0 Callback")
+def api_auth_google_callback(
+    request: Request,
+    code: Optional[str] = Query(default=None),
+    state: Optional[str] = Query(default=None),
+    error: Optional[str] = Query(default=None),
+):
+    """Handles Google OAuth 2.0 authorization code exchange, verifies ID token, creates/matches PostgreSQL user, and sets secure session cookie."""
+    import urllib.parse
+    if error:
+        return RedirectResponse(url=f"/login.html?oauth_error={urllib.parse.quote(error, safe='')}", status_code=302)
+    if not code or not state or ":" not in state:
+        raise HTTPException(status_code=400, detail="Invalid Google OAuth callback parameters.")
+
+    raw_state, safe_role = state.split(":", 1)
+    cookie_state = request.cookies.get("je_oauth_state")
+    if not cookie_state or not hmac.compare_digest(cookie_state, raw_state):
+        raise HTTPException(status_code=400, detail="OAuth CSRF state mismatch.")
+
+    if not GOOGLE_CLIENT_ID or not GOOGLE_CLIENT_SECRET:
+        raise HTTPException(status_code=503, detail="Google OAuth 2.0 is not configured on the server.")
+
+    redirect_uri = GOOGLE_REDIRECT_URI or str(request.url_for("api_auth_google_callback"))
+    import httpx
+    with httpx.Client(timeout=10.0) as client:
+        tok_resp = client.post(
+            "https://oauth2.googleapis.com/token",
+            data={
+                "code": code,
+                "client_id": GOOGLE_CLIENT_ID,
+                "client_secret": GOOGLE_CLIENT_SECRET,
+                "redirect_uri": redirect_uri,
+                "grant_type": "authorization_code",
+            },
+        )
+    if tok_resp.status_code != 200:
+        raise HTTPException(status_code=401, detail="Failed to exchange Google OAuth authorization code.")
+    tok_json = tok_resp.json()
+    id_tok = tok_json.get("id_token")
+    if not id_tok:
+        raise HTTPException(status_code=401, detail="Google OAuth response did not contain an id_token.")
+
+    idinfo = _verify_google_id_token(id_tok)
+    email = str(idinfo.get("email") or "").strip()
+    full_name = str(idinfo.get("name") or email.split("@")[0]).strip()
+    user = find_or_create_google_user(email=email, full_name=full_name, default_role=safe_role)
+    session_token = create_session_token(user["user_id"], user["role"])
+
+    role_home = {"farmer": "/farmer.html", "agronomist": "/agronomist.html", "researcher": "/researcher.html", "admin": "/admin.html"}.get(user["role"], "/farmer.html")
+    session_payload = json.dumps({**user, "token": session_token}, ensure_ascii=False).replace("<", "\\u003c")
+    html = f"""<!doctype html><html><head><meta charset="utf-8"><title>Signing in...</title></head>
+<body><script>
+try {{
+  var p = {session_payload};
+  localStorage.setItem('je_session', JSON.stringify(p));
+  sessionStorage.setItem('je_session', JSON.stringify(p));
+}} catch (e) {{}}
+window.location.replace('{role_home}');
+</script></body></html>"""
+    resp = HTMLResponse(content=html)
+    resp.delete_cookie(
+        "je_oauth_state",
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=_is_https_request(request),
+    )
+    _set_session_cookie(resp, request, session_token)
+    return resp
 
 
 @router.get("/auth/me", summary="Get Current Authenticated User Profile")
@@ -765,8 +1009,8 @@ def api_auth_update_profile(
     except ValueError as ve:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
     except Exception as e:
-        logger.error(f"Profile update error: {e}")
-        raise HTTPException(status_code=500, detail=f"تعذر تحديث الملف الشخصي: {str(e)}")
+        logger.error(f"Profile update error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="تعذر تحديث الملف الشخصي.")
 
 
 @router.patch("/auth/password", summary="Securely Change User Password (PBKDF2)")
@@ -823,8 +1067,8 @@ def api_auth_update_password(
     except ValueError as ve:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
     except Exception as e:
-        logger.error(f"Password update error: {e}")
-        raise HTTPException(status_code=500, detail=f"تعذر تحديث كلمة المرور: {str(e)}")
+        logger.error(f"Password update error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="تعذر تحديث كلمة المرور.")
 
 
 @router.post("/admin/create-admin", summary="Create Admin Group Account (Protected)")
@@ -856,8 +1100,8 @@ def api_admin_create_admin(request: CreateAdminRequest, token_payload: Optional[
     except ValueError as ve:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
     except Exception as e:
-        logger.error(f"Error creating admin account: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Error creating admin account: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="فشل إنشاء حساب المسؤول.")
 
 
 # ==============================================================================
@@ -870,8 +1114,8 @@ def api_get_users(role: Optional[str] = None, region: Optional[str] = None):
     try:
         return list_users(role=role, region=region)
     except Exception as e:
-        logger.error(f"Error listing users: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Error listing users: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="تعذّر استرجاع قائمة المستخدمين.")
 
 
 @router.post("/users", summary="Admin Panel User Creation")
@@ -887,7 +1131,8 @@ def api_post_users(data: Dict[str, Any], token_payload: Optional[Dict[str, Any]]
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Error creating user: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="تعذّر إنشاء المستخدم.")
 
 
 # ==============================================================================
@@ -911,10 +1156,10 @@ def _is_legacy_seed_or_stale(px: Optional[Dict[str, Any]], lat: float, lon: floa
     return False
 
 
-def _ensure_live_farm_telemetry(farm: Dict[str, Any], force_refresh: bool = False) -> Optional[Dict[str, Any]]:
+def _ensure_live_farm_telemetry(farm: Dict[str, Any], force_refresh: bool = True) -> Optional[Dict[str, Any]]:
     """
-    Ensures a farm has fresh (<1h) live coordinate-based telemetry in PIXEL_LIVE.
-    Validates Jordan boundaries strictly and invokes trained ML models.
+    Strictly fetches live GEE + Open-Meteo telemetry for a registered farm's exact coordinates.
+    Never returns stale (<1h) cached DB substitutions when live telemetry is requested.
     """
     fid = farm.get("farm_id")
     c_lat = farm.get("center_lat")
@@ -925,28 +1170,11 @@ def _ensure_live_farm_telemetry(farm: Dict[str, Any], force_refresh: bool = Fals
             c_lat = sum(p[0] for p in poly) / len(poly)
             c_lon = sum(p[1] for p in poly) / len(poly)
     if c_lat is None or c_lon is None:
-        return None
+        raise LiveTelemetryUnavailableError("Farm coordinates (center_lat, center_lon) are missing.", code="missing_coordinates")
 
     c_lat_f = float(c_lat)
     c_lon_f = float(c_lon)
     validate_jordan_coordinates(c_lat_f, c_lon_f)
-
-    existing = []
-    if not force_refresh and fid:
-        try:
-            existing = read_pixel_live(farm_id=fid, limit=1)
-        except Exception:
-            existing = []
-
-    if not force_refresh and existing and not _is_legacy_seed_or_stale(existing[0], c_lat_f, c_lon_f):
-        geo = satellite_service.reverse_geocode_location(c_lat_f, c_lon_f)
-        return {
-            "pixel": existing[0],
-            "is_outside_jordan": False,
-            "country_name": "Jordan",
-            "locality_name": geo.get("locality_name", ""),
-            "ml_generalization_audit": None,
-        }
 
     ml_res = satellite_service.predict_location_ml(
         lat=c_lat_f,
@@ -958,7 +1186,7 @@ def _ensure_live_farm_telemetry(farm: Dict[str, Any], force_refresh: bool = Fals
     f_vars = ml_res["forecasted_variables"]
     now_dt = datetime.utcnow()
     px_rec = {
-        "pixel_id": f"LIVE_{int(abs(c_lat_f)*10000)}_{int(abs(c_lon_f)*10000)}_{int(now_dt.timestamp())}",
+        "pixel_id": f"LIVE_{int(abs(c_lat_f)*10000)}_{int(abs(c_lon_f)*10000)}_{int(now_dt.timestamp())}_{secrets.token_hex(3)}",
         "farm_id": fid,
         "region": ml_res["ml_basin"],
         "lat": c_lat_f,
@@ -1010,7 +1238,7 @@ def api_get_farms(
         return farms_list
     except Exception as e:
         logger.error(f"Error listing farms: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"خطأ أثناء استرجاع بيانات المزارع: {e}")
+        raise HTTPException(status_code=500, detail="خطأ أثناء استرجاع بيانات المزارع.")
 
 
 @router.get("/farms/public-names", summary="List Privacy-Preserving Neighbor Farm Names & Outlines")
@@ -1033,7 +1261,7 @@ def api_get_public_farm_names(exclude_owner_id: Optional[str] = None, include_zo
         return items
     except Exception as e:
         logger.error(f"Error listing public farm names: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"خطأ أثناء استرجاع أسماء المزارع المجاورة: {e}")
+        raise HTTPException(status_code=500, detail="خطأ أثناء استرجاع أسماء المزارع المجاورة.")
 
 
 @router.post("/farms/check-overlap", summary="Pre-check Farm or Zone Polygon for Spatial Overlap & Jordan Bounds")
@@ -1058,7 +1286,7 @@ def api_check_farm_overlap(request: OverlapCheckRequest):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
     except Exception as e:
         logger.error(f"Error checking spatial overlap: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"تعذّر التحقق من تداخل الحدود: {e}")
+        raise HTTPException(status_code=500, detail="تعذّر التحقق من تداخل الحدود.")
 
 
 @router.post("/farms", summary="Register Farm Profile")
@@ -1105,7 +1333,7 @@ def api_create_farm(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
     except Exception as e:
         logger.error(f"Error creating farm: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"تعذّر حفظ بيانات المزرعة: {e}")
+        raise HTTPException(status_code=500, detail="تعذّر حفظ بيانات المزرعة.")
 
 
 @router.get("/farms/{farm_id}/telemetry", summary="Get Farm Live Telemetry History")
@@ -1172,16 +1400,13 @@ def api_get_farm_telemetry(
         return _filter_payload_for_role(resp_payload, effective_role)
     except JordanDomainError as jde:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(jde))
-    except LiveTelemetryUnavailableError:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Live telemetry temporarily unavailable for these coordinates"
-        )
+    except LiveTelemetryUnavailableError as lte:
+        return _unavailable_response(lte)
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error fetching farm telemetry for {farm_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="تعذّر استرجاع بيانات القياس عن بعد للمزرعة.")
 
 
 @router.get("/farms/{farm_id}/report.pdf", summary="Generate Role-Aware B&W Printable PDF Report")
@@ -1499,7 +1724,7 @@ def api_studio_report_preview(request: StudioReportRequest):
         return _build_studio_report_bundle(request)
     except Exception as e:
         logger.error(f"Studio report preview error: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to generate studio report preview: {str(e)}")
+        raise HTTPException(status_code=500, detail="Failed to generate studio report preview.")
 
 
 @router.post("/reports/studio/pdf", summary="Generate & Download Comprehensive 5-Day or Multi-Month Studio PDF Report")
@@ -1519,7 +1744,7 @@ def api_studio_report_pdf(request: StudioReportRequest):
         )
     except Exception as e:
         logger.error(f"Studio PDF generation error: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to generate studio PDF: {str(e)}")
+        raise HTTPException(status_code=500, detail="Failed to generate studio PDF.")
 
 
 @router.get("/farms/{farm_id}", summary="Get Farm Profile")
@@ -1533,7 +1758,7 @@ def api_get_farm_by_id(farm_id: str):
         raise
     except Exception as e:
         logger.error(f"Error getting farm {farm_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"خطأ أثناء استرجاع بيانات المزرعة: {e}")
+        raise HTTPException(status_code=500, detail="خطأ أثناء استرجاع بيانات المزرعة.")
 
 
 @router.put("/farms/{farm_id}/boundary", summary="Persist Confirmed Farm Boundary Coordinates")
@@ -1557,7 +1782,7 @@ def api_update_farm_boundary(farm_id: str, request: FarmBoundaryUpdateRequest):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
     except Exception as e:
         logger.error(f"Error updating farm boundary {farm_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"تعذّر حفظ حدود المزرعة: {e}")
+        raise HTTPException(status_code=500, detail="تعذّر حفظ حدود المزرعة.")
 
 
 @router.put("/farms/{farm_id}", summary="Update Editable Farm Fields (Immutable Identity Protected)")
@@ -1625,7 +1850,7 @@ def api_put_farm_by_id(farm_id: str, payload: Dict[str, Any]):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
     except Exception as e:
         logger.error(f"Error updating farm {farm_id} via PUT: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"تعذّر تحديث بيانات المزرعة: {e}")
+        raise HTTPException(status_code=500, detail="تعذّر تحديث بيانات المزرعة.")
 
 
 @router.post("/farms/{farm_id}/evaluate", summary="Evaluate Farm with Live Satellite + ML + FAO-56 & Company Stamp")
@@ -1713,16 +1938,13 @@ def api_evaluate_farm(
         return _filter_payload_for_role(eval_payload, effective_role)
     except JordanDomainError as jde:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(jde))
-    except LiveTelemetryUnavailableError:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Live telemetry temporarily unavailable for these coordinates"
-        )
+    except LiveTelemetryUnavailableError as lte:
+        return _unavailable_response(lte)
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error evaluating farm {farm_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"تعذّر تقييم المزرعة: {e}")
+        raise HTTPException(status_code=500, detail="تعذّر تقييم المزرعة.")
 
 
 @router.patch("/farms/{farm_id}", summary="Update Farm Characteristics")
@@ -1743,7 +1965,7 @@ def api_update_farm_by_id(farm_id: str, request: FarmUpdateRequest):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
     except Exception as e:
         logger.error(f"Error updating farm {farm_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"تعذّر تحديث بيانات المزرعة: {e}")
+        raise HTTPException(status_code=500, detail="تعذّر تحديث بيانات المزرعة.")
 
 
 @router.delete("/farms/{farm_id}", summary="Delete Farm Holding")
@@ -1757,7 +1979,7 @@ def api_delete_farm_by_id(farm_id: str):
         raise
     except Exception as e:
         logger.error(f"Error deleting farm {farm_id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"تعذّر حذف المزرعة: {e}")
+        raise HTTPException(status_code=500, detail="تعذّر حذف المزرعة.")
 
 
 # ==============================================================================
@@ -1836,8 +2058,10 @@ def api_satellite_forecast(request: SatelliteForecastRequest):
             "status": "success",
             "ml_verified": bool(forecast.get("ml_verified", True)),
             "artifact_name": forecast.get("artifact_name", DROUGHT_ARTIFACT_NAME),
+            "version": DROUGHT_VERSION,
             "model_name": forecast.get("model_name"),
             "location": loc,
+            "v5pro_predictions": forecast.get("v5pro_predictions"),
             "forecast_5day": f5d,
             "forecast_monthly_vci": fm,
             "steps_ahead": forecast.get("steps_ahead"),
@@ -1848,9 +2072,11 @@ def api_satellite_forecast(request: SatelliteForecastRequest):
             "forecasts": [forecast.get("forecasted_variables", {})],
             "ml_audit": audit,
         }
+    except LiveTelemetryUnavailableError as lte:
+        return _unavailable_response(lte)
     except Exception as e:
-        logger.error(f"Satellite forecasting error: {e}")
-        raise HTTPException(status_code=500, detail=f"Satellite forecasting failed: {str(e)}")
+        logger.error(f"Satellite forecasting error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Satellite forecasting failed.")
 
 
 def find_nearest_basin(lat: float, lon: float, preferred_region: Optional[str] = None) -> str:
@@ -1919,7 +2145,7 @@ def api_satellite_analyze_location(
         persisted_now = False
         try:
             pixel_record = {
-                "pixel_id": f"LIVE_{int(abs(request.lat)*10000)}_{int(abs(request.lon)*10000)}_{int(datetime.utcnow().timestamp())}",
+                "pixel_id": f"LIVE_{int(abs(request.lat)*10000)}_{int(abs(request.lon)*10000)}_{int(datetime.utcnow().timestamp())}_{secrets.token_hex(3)}",
                 "farm_id": request.farm_id,
                 "region": matched_basin,
                 "lat": request.lat,
@@ -2009,10 +2235,12 @@ def api_satellite_analyze_location(
             "lat": request.lat,
             "lon": request.lon,
             "location": loc_v2,
+            "v5pro_predictions": ml_res.get("v5pro_predictions"),
             "forecast_5day": f5d_v2,
             "forecast_monthly_vci": fm_v2,
             "drought_severity_idx": fm_v2.get("drought_severity_idx"),
             "artifact_name": ml_res.get("artifact_name", DROUGHT_ARTIFACT_NAME),
+            "version": DROUGHT_VERSION,
             "model_name": ml_res.get("model_name"),
             "resolved_coordinates": resolved_coordinates,
             "observed_at_utc": observed_at_utc,
@@ -2069,16 +2297,13 @@ def api_satellite_analyze_location(
     except JordanDomainError as jde:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(jde))
     except LiveTelemetryUnavailableError as e:
-        logger.warning(f"Live telemetry unavailable at ({request.lat}, {request.lon}): {e}")
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Live telemetry temporarily unavailable for these coordinates"
-        )
+        logger.warning(f"Live telemetry unavailable at ({request.lat}, {request.lon}): {e.reason}")
+        return _unavailable_response(e, lat=request.lat, lon=request.lon)
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Satellite location analysis error: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Location satellite analysis failed: {str(e)}")
+        raise HTTPException(status_code=500, detail="Location satellite analysis failed.")
 
 
 # ==============================================================================
@@ -2527,16 +2752,53 @@ def api_satellite_pixel_grid(
         return _filter_payload_for_role(resp_payload, effective_role)
     except JordanDomainError as jde:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(jde))
-    except LiveTelemetryUnavailableError:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Live telemetry temporarily unavailable for these coordinates"
-        )
+    except LiveTelemetryUnavailableError as lte:
+        return _unavailable_response(lte)
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error computing 10m pixel grid: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to generate 10m pixel grid: {str(e)}")
+        raise HTTPException(status_code=500, detail="Failed to generate 10m pixel grid.")
+
+
+@router.get("/satellite/latest-imagery", summary="Fetch Live Sentinel-2 L2A Tile Layer (RGB / NDVI) via GEE")
+def api_satellite_latest_imagery(
+    lat: float = Query(..., ge=-90.0, le=90.0, description="Center latitude"),
+    lon: float = Query(..., ge=-180.0, le=180.0, description="Center longitude"),
+    mode: str = Query(default="rgb", description="Visualization mode: rgb or ndvi"),
+    days_back: int = Query(default=30, ge=1, le=365, description="Lookback window in days"),
+):
+    """
+    Returns a dynamic Sentinel-2 L2A (10m) tile layer URL generated via GEE getMapId
+    alongside exact capture date and cloud coverage percentage.
+    """
+    mode_norm = (mode or "").strip().lower()
+    if mode_norm not in ("rgb", "ndvi"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid mode. Must be 'rgb' or 'ndvi'.",
+        )
+
+    try:
+        res = get_latest_s2_tile_layer(lat=lat, lon=lon, days_back=days_back, mode=mode_norm)
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
+    except Exception as exc:
+        logger.error(f"Unexpected error fetching Sentinel-2 tile layer: {exc}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Sentinel-2 imagery service is temporarily unavailable.",
+        )
+
+    if res.get("error"):
+        err_code = int(res.get("error_code") or 503)
+        http_status = status.HTTP_404_NOT_FOUND if err_code == 404 else status.HTTP_503_SERVICE_UNAVAILABLE
+        raise HTTPException(
+            status_code=http_status,
+            detail=res.get("message") or "Sentinel-2 imagery unavailable.",
+        )
+
+    return res
 
 
 @router.get("/farms/{farm_id}/status", summary="Get Farm Status Telemetry, Overpass & Sun Direction")
@@ -2687,16 +2949,13 @@ def api_get_farm_status(
         return _filter_payload_for_role(resp_payload, effective_role)
     except JordanDomainError as jde:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(jde))
-    except LiveTelemetryUnavailableError:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Live telemetry temporarily unavailable for these coordinates"
-        )
+    except LiveTelemetryUnavailableError as lte:
+        return _unavailable_response(lte)
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error fetching farm status: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to fetch farm status: {str(e)}")
+        raise HTTPException(status_code=500, detail="Failed to fetch farm status.")
 
 
 @router.get("/pixel-live", summary="Get Live Satellite Observations")
@@ -2706,19 +2965,18 @@ def api_get_pixels(region: Optional[str] = None, farm_id: Optional[str] = None, 
         if farm_id:
             farm = get_farm_context(farm_id)
             if farm:
-                try:
-                    live_info = _ensure_live_farm_telemetry(farm)
-                    rows = read_pixel_live(farm_id=farm_id, limit=limit)
-                    if not rows and live_info and live_info.get("pixel"):
-                        return [live_info["pixel"]]
-                    return rows
-                except LiveTelemetryUnavailableError:
-                    pass
+                live_info = _ensure_live_farm_telemetry(farm, force_refresh=True)
+                rows = read_pixel_live(farm_id=farm_id, limit=limit)
+                if not rows and live_info and live_info.get("pixel"):
+                    return [live_info["pixel"]]
+                return rows
         norm_reg = normalize_region(region) if region else None
         return read_pixel_live(region=norm_reg, farm_id=farm_id, limit=limit)
+    except LiveTelemetryUnavailableError as lte:
+        return _unavailable_response(lte)
     except Exception as e:
-        logger.error(f"Error querying PIXEL_LIVE: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Error querying PIXEL_LIVE: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="تعذّر استرجاع قراءات القمر الصناعي.")
 
 
 @router.post("/pixel-live", summary="Insert Observation into PIXEL_LIVE")
@@ -2732,7 +2990,8 @@ def api_post_pixel(data: Dict[str, Any]):
         write_pixel_live(data)
         return {"status": "success", "pixel_id": data["pixel_id"]}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Error writing PIXEL_LIVE: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="تعذّر حفظ قراءة القمر الصناعي.")
 
 
 # ==============================================================================
@@ -2744,8 +3003,8 @@ def api_get_diagnoses(farm_id: Optional[str] = None, region: Optional[str] = Non
     try:
         return read_disease_diagnosis(farm_id=farm_id, limit=limit)
     except Exception as e:
-        logger.error(f"Error querying diagnoses: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Error querying diagnoses: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="تعذّر استرجاع سجل التشخيصات.")
 
 
 OFFICIAL_RAG_SOURCES = [
@@ -3145,8 +3404,8 @@ def api_disease_diagnose(
             "ml_audit": ml_audit,
         }
     except Exception as e:
-        logger.error(f"Disease diagnosis error: {e}")
-        raise HTTPException(status_code=500, detail=f"Leaf diagnosis failed: {str(e)}")
+        logger.error(f"Disease diagnosis error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Leaf diagnosis failed.")
 
 
 # ==============================================================================
@@ -3163,8 +3422,8 @@ def api_get_assignments(
     try:
         return read_agronomist_assignments(agronomist_id=agronomist_id, farm_id=farm_id)
     except Exception as e:
-        logger.error(f"Error querying assignments: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Error querying assignments: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="تعذّر استرجاع مهام المهندس الزراعي.")
 
 
 @router.post("/assignments", summary="Create Agronomist Assignment")
@@ -3192,8 +3451,8 @@ def api_create_assignment(request: AssignmentCreateRequest):
         })
         return {"status": "success", "assignment_id": ass_id}
     except Exception as e:
-        logger.error(f"Error creating assignment: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Error creating assignment: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="تعذّر إنشاء مهمة الفحص الميداني.")
 
 
 @router.patch("/assignments/{assignment_id}", summary="Update Assignment Status / Field Notes")
@@ -3251,8 +3510,8 @@ def api_generate_field_report(request: FieldReportRequest):
         }
         return {"status": "success", "report": report_data}
     except Exception as e:
-        logger.error(f"Error generating field report: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Error generating field report: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="تعذّر إنشاء التقرير الميداني.")
 
 
 # ==============================================================================
@@ -3266,8 +3525,8 @@ def api_get_regional_studies(region: Optional[str] = None):
         norm_reg = normalize_region(region) if region else None
         return list_regional_drought_studies(region=norm_reg)
     except Exception as e:
-        logger.error(f"Error reading studies: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Error reading studies: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="تعذّر استرجاع دراسات الجفاف الإقليمية.")
 
 
 @router.post("/regional-studies", summary="Create Regional Drought Study Record")
@@ -3279,7 +3538,8 @@ def api_post_regional_study(data: Dict[str, Any]):
         write_regional_drought_study(data)
         return {"status": "success"}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Error writing regional study: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="تعذّر حفظ دراسة الجفاف الإقليمية.")
 
 
 # ==============================================================================
@@ -3296,8 +3556,8 @@ def api_get_community(region: Optional[str] = None, verified_only: bool = False)
             rows = [r for r in rows if r.get("satellite_verified") in (True, "true", 1)]
         return rows
     except Exception as e:
-        logger.error(f"Error reading COMMUNITY_EXP: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Error reading COMMUNITY_EXP: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="تعذّر استرجاع تجارب المجتمع الزراعي.")
 
 
 @router.post("/community", summary="Submit Community Crop Recovery Report")
@@ -3345,8 +3605,8 @@ def api_post_community(data: Dict[str, Any]):
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error submitting community experience: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Error submitting community experience: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="تعذّر حفظ المشاركة المجتمعية.")
 
 
 @router.patch("/community/{exp_id}/verify", summary="Verify Community Experience")
@@ -3359,7 +3619,8 @@ def api_verify_community(exp_id: str):
             raise HTTPException(status_code=404, detail="السجل غير موجود.")
         return {"status": "success", "message": "تم توثيق التجربة بنجاح بواسطة الأقمار الصناعية."}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Error verifying community experience {exp_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="تعذّر توثيق التجربة.")
 
 
 # ==============================================================================
@@ -3406,13 +3667,14 @@ def api_ml_rag_ask(request: AskRequest):
             action_summary=result.get("action_summary", ""),
             technical_details=result.get("technical_details", result["answer"]),
             sections=result.get("sections", []),
+            guardrail_blocked=bool(result.get("guardrail_blocked", False)),
             report_usage_audit=result.get("report_usage_audit", {}),
         )
     except Exception as e:
-        logger.error(f"Error in RAG ask: {e}")
+        logger.error(f"Error in RAG ask: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"حدث خطأ أثناء معالجة الاستعلام: {str(e)}"
+            detail="حدث خطأ أثناء معالجة الاستعلام."
         )
 
 
@@ -3432,8 +3694,8 @@ def api_rag_ingest(request: IngestRequest):
             message_ar=f"تم استيعاب {result['total_files']} ملفات بنجاح وإيداع {result['total_chunks_stored']} مقطع في قاعدة المعرفة الزراعية المحلية (ChromaDB)."
         )
     except Exception as e:
-        logger.error(f"RAG ingestion failed: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"RAG ingestion failed: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="تعذّرت أرشفة المستندات في قاعدة المعرفة.")
 
 
 class RegisterRagSourceRequest(BaseModel):
@@ -3474,8 +3736,8 @@ def api_register_rag_source(request: RegisterRagSourceRequest):
             "message_ar": "تم تسجيل المرجع الرسمي وحفظه في مكتبة المعرفة الزراعية بنجاح."
         }
     except Exception as e:
-        logger.error(f"Error registering RAG source: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Error registering RAG source: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="تعذّر تسجيل المصدر المرجعي.")
 
 
 # ==============================================================================
@@ -3532,8 +3794,8 @@ async def api_rag_ingest_document(
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
-        logger.error(f"Division 1 document ingestion error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Division 1 document ingestion error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Document ingestion failed.")
 
 
 @router.post("/rag/ingest/image", summary="Ingest Knowledge Image via Qwen2-VL into Division 1")
@@ -3567,8 +3829,8 @@ async def api_rag_ingest_image(
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
-        logger.error(f"Division 1 image ingestion error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Division 1 image ingestion error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Image ingestion failed.")
 
 
 def _opt_float(val: Any) -> Optional[float]:
@@ -3654,8 +3916,8 @@ async def api_rag_unified_query(request: Request):
         )
         return UnifiedRagQueryResponse(**res)
     except Exception as e:
-        logger.error(f"Unified RAG query error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Unified RAG query error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Unified RAG query failed.")
 
 
 @router.get("/rag/media/{filename}", summary="Serve Stored Division 1 Knowledge Images")
@@ -3722,8 +3984,8 @@ def api_farm_plan(
             "treatment_and_irrigation_plan_arabic": agent_res["answer"]
         }
     except Exception as e:
-        logger.error(f"Farm plan generation failed: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Farm plan generation failed: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Farm plan generation failed.")
 
 
 # ==============================================================================
@@ -3839,23 +4101,27 @@ def api_audit_summary(region: Optional[str] = None, farm_id: Optional[str] = Non
         },
         "models": {
             "satellite_drought": {
-                "loaded": bool(satellite_service.artifacts is not None),
-                "ml_status": "VERIFIED ML INFERENCE",
+                "loaded": bool(satellite_service.pipeline is not None),
+                "ml_status": "VERIFIED LIVE GEE + ML INFERENCE",
                 "artifact": DROUGHT_ARTIFACT_NAME,
+                "version": DROUGHT_VERSION,
                 "architecture": DROUGHT_ARCHITECTURE_NAME,
-                "n_features_5d": getattr(satellite_service, "artifact_meta", {}).get("n_features_5d", 129),
-                "n_features_monthly": getattr(satellite_service, "artifact_meta", {}).get("n_features_monthly", 102),
+                "n_features_5d": getattr(satellite_service, "artifact_meta", {}).get("n_features_m2", 149),
+                "n_features_monthly": getattr(satellite_service, "artifact_meta", {}).get("n_features_m1", 29),
                 "verified_inference": True,
-                "model_name": "StackingLevelDeltaForecaster (LightGBM + XGBoost + CatBoost, NNLS + MIDAS)",
+                "model_name": f"{DROUGHT_ARCHITECTURE_NAME} ({DROUGHT_VERSION})",
                 "artifact_meta": getattr(satellite_service, "artifact_meta", {}),
             },
             "leaf_disease": {
                 "loaded": bool(leaf_disease_service.model is not None),
-                "ml_status": "HYBRID (ML + BACKEND OVERRIDE)",
-                "model_name": f"PlantDiseaseNet ({getattr(leaf_disease_service, 'backbone_name', 'mobilenet_v3_large')})",
+                "ml_status": "VERIFIED MTL INFERENCE",
+                "artifact": CNN_MODEL_PATH.name,
+                "model_name": f"{getattr(leaf_disease_service, 'backbone_name', 'Disease-First MobileNetV2 MTL')} — {CNN_MODEL_PATH.name}",
                 "model_version": getattr(leaf_disease_service, "model_version", "unknown"),
                 "val_acc": getattr(leaf_disease_service, "val_acc", None),
                 "device": getattr(leaf_disease_service, "device", "cpu"),
+                "disease_classes_count": len(getattr(leaf_disease_service, "disease_classes", [])),
+                "crop_classes_count": len(getattr(leaf_disease_service, "crop_classes", [])),
                 "class_count": len(getattr(leaf_disease_service, "class_names", [])),
                 "low_confidence_threshold": getattr(leaf_disease_service, "LOW_CONFIDENCE_THRESHOLD", 0.45),
             },
@@ -3898,7 +4164,7 @@ def api_database_summary():
     if summary.get("error"):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"PostgreSQL Database unreachable or tables not yet initialized: {summary.get('error')}"
+            detail="PostgreSQL Database is unreachable or tables are not yet initialized."
         )
     return summary
 
@@ -3909,7 +4175,7 @@ def api_farm_details(farm_id: str):
     if not db_health.get("connected"):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"PostgreSQL Database is unreachable: {db_health.get('error')}"
+            detail="PostgreSQL Database is unreachable."
         )
     farm = get_farm_context(farm_id)
     if not farm:
@@ -3937,7 +4203,8 @@ def api_health():
             chroma_count = col.count()
             chroma_status = "operational"
     except Exception as e:
-        chroma_status = f"error: {str(e)}"
+        logger.warning(f"ChromaDB health check failed: {e}")
+        chroma_status = "offline"
 
     ollama_alive = qwen_rag_agent.llm.check_alive()
 
@@ -3946,16 +4213,19 @@ def api_health():
         "subsystems": {
             "database": db_health,
             "satellite_drought_forecaster": {
-                "status": "operational" if satellite_service.artifacts is not None else "offline",
+                "status": "operational" if satellite_service.pipeline is not None else "offline",
                 "artifact": DROUGHT_ARTIFACT_NAME,
+                "version": DROUGHT_VERSION,
                 "architecture": DROUGHT_ARCHITECTURE_NAME,
-                "models": [
-                    "Track A: m2_5day StackingLevelDeltaForecaster (+5d, 129 features)",
-                    "Track B: m1_monthly StackingLevelDeltaForecaster (+1m/+2m MIDAS VCI, 102 features)"
-                ]
+                "models": satellite_service.artifact_meta.get("models", []),
             },
             "plant_disease_vision": {
                 "status": "operational" if leaf_disease_service.model is not None else "standby",
+                "artifact": CNN_MODEL_PATH.name,
+                "architecture": leaf_disease_service.backbone_name,
+                "version": leaf_disease_service.model_version,
+                "disease_classes_count": len(leaf_disease_service.disease_classes),
+                "crop_classes_count": len(leaf_disease_service.crop_classes),
                 "classes_count": len(leaf_disease_service.class_names),
                 "gradcam_supported": True
             },

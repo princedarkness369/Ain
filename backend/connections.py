@@ -56,7 +56,7 @@ from satellite_service import (
     satellite_service,
     satellite_service as drought_forecaster,
     StackingLevelDeltaForecaster,
-    build_features_and_predict,
+    HybridOrdinalDualPipelineV5Pro,
 )
 from disease_service import (
     leaf_disease_service,

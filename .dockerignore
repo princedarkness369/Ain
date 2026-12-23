@@ -1,0 +1,63 @@
+# Version control & editor metadata
+.git
+.gitignore
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Environment files & secrets
+.env
+.env.*
+*.key
+*.pem
+credentials/
+cerdentials/
+
+# Exclude all JSON files except plant disease class mappings
+*.json
+**/*.json
+!models/class_mappings.json
+
+# Python environments & caches
+venv/
+.venv/
+env/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Frontend source/dependencies (only frontend-react/dist/ is copied)
+frontend-react/node_modules/
+**/node_modules/
+
+# Model archives & notebooks
+models/archive/
+*.ipynb
+**/*.ipynb
+notebooks/
+
+# Archives, datasets & raw data files
+*.zip
+**/*.zip
+*.parquet
+**/*.parquet
+datasets/
+mobile_app/
+database/
+scripts/
+tests/
+docs/
+
+# Local runtime logs & SQLite databases
+*.log
+debug.log
+backend/jordans_eye.db
+backend/*.sqlite
+backend/*.sqlite3
+backend/uploads/
+backend/gradcam_outputs/

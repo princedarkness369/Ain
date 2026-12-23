@@ -105,7 +105,7 @@ Implemented in [backend/disease_service.py](backend/disease_service.py):
 ## 3. Local Multimodal RAG & Reports Studio
 
 - **Offline-Capable Knowledge Engine ([backend/qwen_rag_agent.py](backend/qwen_rag_agent.py), [backend/rag_ingestion.py](backend/rag_ingestion.py)):**
-  Ingests `.pdf`, `.docx`, `.txt`, `.md`, and field inspection images (`.png`, `.jpg`, `.jpeg`, `.webp`) into a local `ChromaDB` vector collection (`BAAI/bge-m3` embeddings with deterministic fallback) paired with local `Ollama` (`qwen2.5:7b` & `qwen2-vl:7b`) and grounded in verified `COMMUNITY_EXP` satellite outcomes. *(See [RAG_ARCHITECTURE_EXPLAINED.md](RAG_ARCHITECTURE_EXPLAINED.md) for full details.)*
+  Ingests `.pdf`, `.docx`, `.txt`, `.md`, and field inspection images (`.png`, `.jpg`, `.jpeg`, `.webp`) into a local `ChromaDB` vector collection (`BAAI/bge-m3` embeddings with deterministic fallback) paired with local `Ollama` (`qwen2.5:7b` & `qwen2-vl:7b`) and grounded in verified `COMMUNITY_EXP` satellite outcomes. *(See [docs/RAG_ARCHITECTURE_EXPLAINED.md](docs/RAG_ARCHITECTURE_EXPLAINED.md) for full details.)*
 - **Interactive Web Reports & Documentation Studio (`frontend/index.html#reports-studio`):**
   - Accessible directly on desktop and mobile phones (`360px`–`430px` responsive layout, native share sheet / PDF export).
   - Generates **5-day (`5d`)** or **multi-month (`1m`, `2m`, `3m`, `6m`, `12m`)** agronomic schedules.
@@ -142,8 +142,7 @@ Ain (Jordan's Eye)/
 │   ├── pdf_report_service.py       # Bilingual Arabic/English PDF generator (fpdf2 + RTL shaping)
 │   ├── geometry_utils.py           # Geospatial polygon validation & 10m pixel grid utilities
 │   ├── rag_documents/              # Seed agronomic references & sample leaf images
-│   ├── sql/                        # 01_schema_tables.sql, 02_indexes_constraints.sql, 03_seed_test_data.sql
-│   └── requirements.txt            # Python backend dependencies
+│   └── sql/                        # 01_schema_tables.sql, 02_indexes_constraints.sql, 03_seed_test_data.sql
 ├── database/
 │   └── migrations/
 │       └── v2_forecaster_migration.sql  # Idempotent PostgreSQL migration for 24 zones, 5d obs & v2 audit
@@ -151,7 +150,8 @@ Ain (Jordan's Eye)/
 │   └── Jordans_Eye_12Gov_Data-20261211T175201Z-1-001/
 │       └── Jordans_Eye_12Gov_Data/   # 12 Governorate 5-day Earth-observation CSV datasets (2022–2026)
 ├── docs/
-│   └── AI_MODELS_ARCHITECTURE.md   # Detailed ML, Computer Vision & RAG specification
+│   ├── AI_MODELS_ARCHITECTURE.md   # Detailed ML, Computer Vision & RAG specification
+│   └── RAG_ARCHITECTURE_EXPLAINED.md # Deep dive into local multimodal RAG engineering
 ├── frontend/
 │   ├── index.html, farmer.html, agronomist.html, researcher.html, admin.html, metrics-guide.html, login.html, register.html
 │   ├── css/                        # Design tokens, responsive themes, & WCAG light/dark palettes
@@ -172,8 +172,9 @@ Ain (Jordan's Eye)/
 │   ├── test_endpoints.py           # Core API route verification
 │   └── test_e2e_frontend_map.py    # Frontend & map integration tests
 ├── .env.example                    # Environment template (copy to `.env` before running)
-├── RAG_ARCHITECTURE_EXPLAINED.md   # Deep dive into local multimodal RAG engineering
-└── run.py                          # Unified platform launcher (Backend + Static Frontend)
+├── requirements.txt                # Python backend dependencies
+└── scripts/
+    └── run.py                      # Unified platform launcher (Backend + Static Frontend)
 ```
 
 ---
@@ -216,14 +217,14 @@ python -m venv .venv
 # Linux / macOS:
 # source .venv/bin/activate
 
-pip install -r backend/requirements.txt
+pip install -r requirements.txt
 ```
 
 ### Step 4: Launch the Unified Platform
 ```bash
 python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
 ```
-*(Or execute `python run.py`.)*
+*(Or execute `python scripts/run.py`.)*
 
 Open in browser:
 - **Main Portal & Reports Studio:** `http://127.0.0.1:8000/`
@@ -244,7 +245,7 @@ flutter run
 Run the end-to-end `drought_forecaster_v2.joblib` and FastAPI integration test suite from the project root:
 ```bash
 python tests/test_forecaster_v2_integration.py
-python backend/test_modular_backend.py
+python tests/test_modular_backend.py
 ```
 
 ---

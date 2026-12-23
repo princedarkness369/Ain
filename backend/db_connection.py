@@ -51,7 +51,9 @@ from config import (
     LEGACY_REGION_ALIASES,
     DROUGHT_ARTIFACT_NAME,
     DROUGHT_ARCHITECTURE_NAME,
-    DEFAULT_ADMIN_PASSWORD
+    DEFAULT_ADMIN_PASSWORD,
+    SESSION_SECRET,
+    normalize_database_url,
 )
 
 logger = logging.getLogger("jordans_eye.db")
@@ -333,12 +335,15 @@ class MlAudit(Base):
 # ==============================================================================
 # 2. POSTGRESQL ENGINE & CONNECTION POOL
 # ==============================================================================
+EFFECTIVE_DATABASE_URL = normalize_database_url(DATABASE_URL)
+
 engine = create_engine(
-    DATABASE_URL,
+    EFFECTIVE_DATABASE_URL,
     pool_size=DB_POOL_SIZE,
     max_overflow=DB_MAX_OVERFLOW,
     pool_timeout=DB_POOL_TIMEOUT,
-    connect_args={"connect_timeout": 3},
+    pool_pre_ping=True,
+    connect_args={"connect_timeout": 5},
     echo=False
 )
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
@@ -354,29 +359,27 @@ def get_db() -> Generator[Session, None, None]:
 
 
 def check_db_health() -> Dict[str, Any]:
-    """Checks PostgreSQL engine connectivity and reports status without fabricating data."""
+    """Checks PostgreSQL engine connectivity and reports status without exposing internal DSNs or raw errors."""
     try:
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
         return {
             "status": "healthy",
-            "database_url": DATABASE_URL.split("@")[-1] if "@" in DATABASE_URL else DATABASE_URL,
             "connected": True
         }
     except Exception as e:
+        logger.warning(f"PostgreSQL health check failed: {e}")
         return {
             "status": "unreachable",
-            "database_url": DATABASE_URL.split("@")[-1] if "@" in DATABASE_URL else DATABASE_URL,
-            "connected": False,
-            "error": str(e)
+            "connected": False
         }
 
 
 def ensure_baseline_schema() -> bool:
     """
-    Verifies PostgreSQL connectivity and ensures optional GIS boundary columns.
-    Table creation, indexes, and initial data are hand-written by the user
-    in backend/sql/*.sql (NO automated table drop/recreate).
+    Verifies PostgreSQL connectivity, ensures all ORM tables exist on fresh
+    deployments (e.g., Fly.io Postgres), and ensures optional GIS boundary columns.
+    Existing local tables created via backend/sql/*.sql are preserved untouched.
     """
     health = check_db_health()
     if not health.get("connected"):
@@ -385,6 +388,12 @@ def ensure_baseline_schema() -> bool:
             "Awaiting database startup and manual execution of backend/sql/*.sql."
         )
         return False
+
+    # Create any missing core or v2/helper tables (safe no-op for existing tables)
+    try:
+        Base.metadata.create_all(bind=engine)
+    except Exception as e:
+        logger.warning(f"Notice creating baseline tables: {e}")
 
     # Gracefully add GIS boundary and geometry columns if not already present (bounded lock/statement timeout)
     try:
@@ -403,20 +412,8 @@ def ensure_baseline_schema() -> bool:
     except Exception as e:
         logger.debug(f"Notice during FARM_HISTORY column check: {e}")
 
-    # Safely create optional helper & v2 forecaster tables without touching backend/sql/*.sql
+    # Ensure ml_audit v2 columns exist if ml_audit pre-existed
     try:
-        Base.metadata.create_all(
-            bind=engine,
-            tables=[
-                MonitoringSchedule.__table__,
-                RagKnowledgeLog.__table__,
-                EnvironmentalZone.__table__,
-                SatelliteObservation5Day.__table__,
-                DroughtForecastV2.__table__,
-                MlAudit.__table__,
-            ],
-        )
-        # Ensure ml_audit v2 columns exist if ml_audit pre-existed
         with engine.connect() as conn:
             conn.execute(text("ALTER TABLE ml_audit ADD COLUMN IF NOT EXISTS artifact VARCHAR(80) NOT NULL DEFAULT 'drought_forecaster_v2.joblib';"))
             conn.execute(text("ALTER TABLE ml_audit ADD COLUMN IF NOT EXISTS architecture VARCHAR(80) NOT NULL DEFAULT 'MultiFamily_Stacking_NNLS_MIDAS';"))
@@ -426,7 +423,7 @@ def ensure_baseline_schema() -> bool:
             conn.commit()
         seed_environmental_zones_db()
     except Exception as e:
-        logger.warning(f"Notice creating v2/helper tables: {e}")
+        logger.warning(f"Notice updating v2/helper tables: {e}")
 
     logger.info("PostgreSQL database connection verified successfully.")
     return True
@@ -784,7 +781,8 @@ def get_database_summary() -> Dict[str, Any]:
         }
         return counts
     except Exception as e:
-        return {"engine": "postgresql", "error": str(e), "tables": {}}
+        logger.error(f"Database summary query failed: {e}")
+        return {"engine": "postgresql", "error": "Database summary unavailable.", "tables": {}}
     finally:
         db.close()
 
@@ -892,7 +890,7 @@ def normalize_phone_number(phone: Optional[str]) -> Optional[str]:
     return cleaned
 
 
-AUTH_SECRET_KEY = os.getenv("AUTH_SECRET_KEY", "jordans-eye-super-secure-token-secret-2026")
+AUTH_SECRET_KEY = os.getenv("SESSION_SECRET", os.getenv("AUTH_SECRET_KEY", SESSION_SECRET))
 
 
 def hash_password(password: str) -> str:
@@ -1049,6 +1047,71 @@ def authenticate_user(identifier: str, password: str) -> Optional[Dict[str, Any]
                 "profile_photo_b64": getattr(user, "profile_photo_b64", None),
             }
         return None
+    finally:
+        db.close()
+
+
+def find_or_create_google_user(
+    email: str,
+    full_name: str,
+    default_role: str = "farmer",
+) -> Dict[str, Any]:
+    """
+    Matches an authenticated Google user by email in PostgreSQL SYSTEM_USER,
+    or automatically provisions a new account with the requested safe role
+    (never admin).
+    """
+    clean_email = (email or "").strip().lower()
+    if not clean_email:
+        raise ValueError("Google account did not provide a verified email address.")
+
+    safe_role = (default_role or "farmer").strip().lower()
+    if safe_role not in ("farmer", "agronomist", "researcher"):
+        safe_role = "farmer"
+
+    db = SessionLocal()
+    try:
+        existing = db.query(SystemUser).filter(SystemUser.email.ilike(clean_email)).first()
+        if existing:
+            return {
+                "user_id": existing.user_id,
+                "full_name": existing.full_name,
+                "phone_number": existing.phone_number,
+                "email": existing.email,
+                "role": existing.role,
+                "assigned_region": existing.assigned_region,
+                "company_name": existing.company_name,
+                "profile_photo_b64": getattr(existing, "profile_photo_b64", None),
+            }
+
+        user_id = f"USER_{safe_role.upper()[:4]}_{secrets.token_hex(4).upper()}"
+        display_name = (full_name or clean_email.split("@")[0]).strip()[:100]
+        user = SystemUser(
+            user_id=user_id,
+            full_name=display_name,
+            phone_number=None,
+            email=clean_email[:100],
+            role=safe_role,
+            assigned_region="Balqa_Deir_Alla",
+            company_name=None,
+            password_hash=None,
+            created_at=datetime.utcnow(),
+        )
+        db.add(user)
+        db.commit()
+        return {
+            "user_id": user.user_id,
+            "full_name": user.full_name,
+            "phone_number": user.phone_number,
+            "email": user.email,
+            "role": user.role,
+            "assigned_region": user.assigned_region,
+            "company_name": user.company_name,
+            "profile_photo_b64": None,
+        }
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()
 

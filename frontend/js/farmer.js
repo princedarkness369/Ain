@@ -83,6 +83,18 @@ UI.boot('farmer',NAV,'farm_title',s=>{
         region: cur().region
       }, { timeout: 35000 });
 
+      if (res && res.status === 'unavailable') {
+        if (UI.renderTelemetryUnavailableNotice) {
+          UI.renderTelemetryUnavailableNotice(
+            document.getElementById('drought-verdict-container'),
+            res.reason || res.detail,
+            () => triggerSatelliteAnalysis(data)
+          );
+        }
+        toast(res.reason || t('telemetry_unavailable', 'بيانات القمر الصناعي غير متوفرة حالياً'));
+        return;
+      }
+
       if (UI.renderDroughtVerdict) {
         UI.renderDroughtVerdict(res);
       }
@@ -97,6 +109,17 @@ UI.boot('farmer',NAV,'farm_title',s=>{
           conflicting_farm_name: d.conflicting_farm_name || null,
           detail: e.detail || e.message
         });
+      } else if (e && (e.status === 503 || (e.data && e.data.status === 'unavailable'))) {
+        const reason = (e.data && (e.data.reason || e.data.detail)) || e.detail || e.message;
+        if (UI.renderTelemetryUnavailableNotice) {
+          UI.renderTelemetryUnavailableNotice(
+            document.getElementById('drought-verdict-container'),
+            reason,
+            () => triggerSatelliteAnalysis(data)
+          );
+        } else {
+          fail(e);
+        }
       } else {
         fail(e);
       }
@@ -198,6 +221,9 @@ UI.boot('farmer',NAV,'farm_title',s=>{
         window.appMap.flyTo([farm.center_lat, farm.center_lon], 16);
       }else{
         window.appMap.panToBasin(farm.region||'Deir_Alla');
+      }
+      if(farm.center_lat!=null && farm.center_lon!=null && UI.syncMapSentinelLocation){
+        UI.syncMapSentinelLocation(farm.center_lat, farm.center_lon);
       }
     }
 
@@ -616,6 +642,9 @@ UI.boot('farmer',NAV,'farm_title',s=>{
     if(aLat!=null && aLon!=null && UI.syncMapCoordInputs){
       UI.syncMapCoordInputs(aLat, aLon);
     }
+    if(aLat!=null && aLon!=null && UI.syncMapSentinelLocation){
+      UI.syncMapSentinelLocation(aLat, aLon);
+    }
 
     if(window.appMap){
       window.appMap.renderFarms(list,active.farm_id);
@@ -651,6 +680,10 @@ UI.boot('farmer',NAV,'farm_title',s=>{
       if(window._lastAutoAnalyzedFarmKey!==autoKey){
         window._lastAutoAnalyzedFarmKey=autoKey;
         const vcHost=document.getElementById('drought-verdict-container');
+        const retryLiveAnalysis=()=>{
+          window._lastAutoAnalyzedFarmKey=null;
+          sec.reload();
+        };
         if(vcHost&&!vcHost.children.length){
           vcHost.replaceChildren(
             h('div',{class:'card-craft',style:'padding:14px;display:flex;align-items:center;gap:10px;color:var(--text-secondary);'},
@@ -665,28 +698,23 @@ UI.boot('farmer',NAV,'farm_title',s=>{
           farm_id:active.farm_id,
           region:active.region||s.assigned_region
         },{timeout:35000}).then(res=>{
+          if(res && res.status==='unavailable'){
+            if(UI.renderTelemetryUnavailableNotice){
+              UI.renderTelemetryUnavailableNotice(vcHost,res.reason||res.detail,retryLiveAnalysis);
+            }
+            return;
+          }
           if(UI.renderDroughtVerdict)UI.renderDroughtVerdict(res);
         }).catch(err=>{
-          console.warn('Auto farm live analysis notice:', err);
-          const fallbackPx=pxRows[0]||null;
-          if(fallbackPx&&UI.renderDroughtVerdict){
-            UI.renderDroughtVerdict({
-              farm_id:active.farm_id,
-              region:active.region,
-              soil_moisture_pct:fallbackPx.soil_moisture_pct!=null?fallbackPx.soil_moisture_pct:(fallbackPx.soil_moisture!=null?Number((Number(fallbackPx.soil_moisture)<=1?Number(fallbackPx.soil_moisture)*100:Number(fallbackPx.soil_moisture)).toFixed(1)):null),
-              canopy_health_tier:fallbackPx.canopy_health_tier||'Moderate',
-              canopy_health_tier_ar:fallbackPx.canopy_health_tier_ar||'متوسطة',
-              recommended_water_m3_per_dunum:fallbackPx.daily_water_liters_per_m2!=null?fallbackPx.daily_water_liters_per_m2:fallbackPx.recommended_water_m3_per_dunum,
-              has_drought:String(fallbackPx.drought_risk_class||'').toLowerCase().includes('drought'),
-              micro_weather:(farmTeleMeta&&farmTeleMeta.micro_weather)||null,
-              rain_forecast:(farmTeleMeta&&farmTeleMeta.rain_forecast)||null,
-              safe_spray_window:(farmTeleMeta&&farmTeleMeta.safe_spray_window)||null
-            });
+          console.warn('Auto farm live analysis unavailable:', err);
+          const reason=(err&&err.data&&(err.data.reason||err.data.detail))||(err&&err.detail)||(err&&err.message)||t('error');
+          if(UI.renderTelemetryUnavailableNotice){
+            UI.renderTelemetryUnavailableNotice(vcHost,reason,retryLiveAnalysis);
           }else if(vcHost){
             vcHost.replaceChildren(
-              h('div',{class:'card-craft',style:'border-color:#F59E0B;padding:14px;'},
-                h('strong',{style:'color:#F59E0B;display:block;margin-bottom:4px;'},t('error')),
-                h('span',{style:'font-size:0.84rem;color:var(--text-secondary);'},String(err&&err.detail?err.detail:(err&&err.message?err.message:t('error'))))
+              h('div',{class:'card-craft',style:'border-color:#B45309;padding:14px;'},
+                h('strong',{style:'color:#B45309;display:block;margin-bottom:4px;'},t('error')),
+                h('span',{style:'font-size:0.84rem;color:var(--text-secondary);'},String(reason))
               )
             );
           }

@@ -1,7 +1,7 @@
 /**
  * Jordan's Eye (عين الأردن) - Satellite Map & Clean Polygon Engine
  * Built for OpenAI Platform Dashboard White & Green aesthetic
- * Permanent interactive Esri World Imagery with automatic OpenStreetMap fallback
+ * Permanent interactive Esri World Imagery with CartoDB Voyager street/terrain layer & GEE Sentinel-2 Live overlays
  * Dedicated full-width bottom control strip with Immediate Cancel, Undo, and Confirm
  * Numbered draggable corner pins with automatic polar-angle simple-polygon ordering (Zero Tangles)
  * Individual 10m x 10m drought pixel grid overlay with hollow polygon boundary
@@ -341,6 +341,19 @@
       this.timelineBarEl = null;
       this.activeHorizonKey = null;
       this.lastGridContext = null;
+      this.sentinelOverlayLayer = null;
+      this.sentinelControlEl = null;
+      this.sentinelState = {
+        mode: 'basemap', // 'basemap' | 'rgb' | 'ndvi'
+        opacity: 0.85,
+        lat: Number(this.options.center[0]) || JORDAN_CENTER[0],
+        lon: Number(this.options.center[1]) || JORDAN_CENTER[1],
+        meta: null,
+        loading: false,
+        errorMsg: null,
+        seq: 0,
+        abortCtrl: null
+      };
 
       this.init();
     }
@@ -414,10 +427,10 @@
         }
       );
 
-      // Layer 4: Terrain / Street Map (OpenStreetMap)
+      // Layer 4: Street / Terrain Map (CartoDB Voyager — zero 403)
       this.baseLayers.streets = L.tileLayer(
-        'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-        { maxNativeZoom: 19, maxZoom: 20, subdomains: 'abc', attribution: 'OpenStreetMap' }
+        'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+        { maxNativeZoom: 20, maxZoom: 20, subdomains: 'abcd', attribution: 'CartoDB Voyager' }
       );
 
       // Multi-stage tile error fallback (prevents black map on any provider outage/date mismatch)
@@ -453,6 +466,7 @@
       this.mountTopCoordJumpBar();
       this.mountBottomControlStrip();
       this.mountFloatingInfoCards();
+      this.mountSentinelLayerControl();
 
       // Persistent 10m x 10m Pixel FeatureGroup rendered on Canvas for 60fps 1,000+ square panning/zooming
       this.pixelGridRenderer = L.canvas({ padding: 0.5 });
@@ -556,7 +570,7 @@
               <button type="button" class="je-sat-pill active" data-layer="satellite">${!window.I18N || window.I18N.lang === 'ar' ? 'قمر صناعي (Esri)' : 'Satellite (Esri)'}</button>
               <button type="button" class="je-sat-pill" data-layer="google">${!window.I18N || window.I18N.lang === 'ar' ? 'Google Earth' : 'Google Satellite'}</button>
               <button type="button" class="je-sat-pill" data-layer="gibs">NASA GIBS</button>
-              <button type="button" class="je-sat-pill" data-layer="streets">${!window.I18N || window.I18N.lang === 'ar' ? 'خريطة التضاريس / OSM' : 'Terrain / OSM'}</button>
+              <button type="button" class="je-sat-pill" data-layer="streets">${!window.I18N || window.I18N.lang === 'ar' ? 'خريطة الشوارع / التضاريس' : 'Streets / Voyager'}</button>
             </div>
             <button type="button" class="btn-map-action utility" id="map-top-orbit-btn">
               <span>${this.t('satellite_orbit_status', 'حالة القمر الصناعي والمدار')}</span>
@@ -678,6 +692,7 @@
 
       this.targetMarker = L.marker([lat, lon]).addTo(this.map).bindPopup(popupHtml).openPopup();
       document.dispatchEvent(new CustomEvent('map-coords-selected', { detail: { lat, lon } }));
+      this.setSentinelLocation(lat, lon);
       this.fetchAndRenderPixelGrid(this.activeFarmId, null, { lat, lon });
 
       const wirePopupButtons = () => {
@@ -869,6 +884,9 @@
       });
       this.baseLayers[layerKey].addTo(this.map);
       this.currentLayer = layerKey;
+      if (this.sentinelOverlayLayer && this.map.hasLayer(this.sentinelOverlayLayer)) {
+        this.sentinelOverlayLayer.bringToFront();
+      }
       document.querySelectorAll('.je-sat-pill').forEach(p => {
         p.classList.toggle('active', p.getAttribute('data-layer') === layerKey);
       });
@@ -1491,6 +1509,7 @@
         this.options.onConfirmLocationAndAnalyze(payload);
       }
       document.dispatchEvent(new CustomEvent('satellite-analyze-trigger', { detail: payload }));
+      this.setSentinelLocation(centroid[0], centroid[1]);
       this.fetchAndRenderPixelGrid(this.activeFarmId, payload.geojson, { lat: centroid[0], lon: centroid[1] });
     }
 
@@ -1835,6 +1854,7 @@
         const geoArg = typeof coordsOrGeojson === 'string'
           ? coordsOrGeojson
           : JSON.stringify({ type: 'Polygon', coordinates: [[...ordered.map(c => [c[1], c[0]]), [ordered[0][1], ordered[0][0]]]] });
+        this.setSentinelLocation(centroid[0], centroid[1]);
         this.fetchAndRenderPixelGrid(farmId, geoArg, { lat: centroid[0], lon: centroid[1] });
       }
 
@@ -1982,6 +2002,9 @@
       if (this.map) {
         this.map.flyTo(latlng, zoom, Object.assign({ duration: 1.2 }, options));
       }
+      if (Array.isArray(latlng) && latlng.length >= 2) {
+        this.setSentinelLocation(latlng[0], latlng[1]);
+      }
     }
 
     flyToBasin(basinName) {
@@ -2071,7 +2094,333 @@
       this.mountTopCoordJumpBar();
       this.mountBottomControlStrip();
       this.mountFloatingInfoCards();
+      this.mountSentinelLayerControl();
       this.updateHUD();
+    }
+
+    _getSentinelLabels() {
+      if (window.UI && typeof window.UI.getSentinelLayerLabels === 'function') {
+        return window.UI.getSentinelLayerLabels();
+      }
+      const isAr = !window.I18N || window.I18N.lang === 'ar';
+      return {
+        isAr,
+        controlLabel: isAr ? 'طبقة القمر الصناعي الحية' : 'Live Satellite Layer',
+        basemap: isAr ? 'خريطة الأساس (عالية الدقة)' : 'Basemap (High-Res)',
+        rgb: isAr ? 'Sentinel-2 مباشر (RGB)' : 'Sentinel-2 Live (RGB)',
+        ndvi: isAr ? 'Sentinel-2 مباشر (NDVI)' : 'Sentinel-2 Live (NDVI)',
+        opacity: isAr ? 'الشفافية' : 'Opacity',
+        ndviBare: isAr ? 'تربة جرداء' : 'Bare Soil',
+        ndviDense: isAr ? 'غطاء نباتي كثيف' : 'Dense Vegetation',
+        loading: isAr ? 'جارٍ تحميل Sentinel-2...' : 'Loading Sentinel-2...',
+        fallbackNoScene: isAr
+          ? 'لا تتوفر مرئية Sentinel-2 صافية حديثة؛ تم الرجوع إلى خريطة الأساس.'
+          : 'No clear recent Sentinel-2 scene; showing static basemap.',
+        fallbackUnavailable: isAr
+          ? 'مرئية Sentinel-2 المباشرة غير متاحة حالياً؛ تم الرجوع إلى خريطة الأساس.'
+          : 'Live Sentinel-2 layer unavailable; showing static basemap.',
+        dismiss: isAr ? 'إخفاء' : 'Dismiss'
+      };
+    }
+
+    _formatSentinelMeta(meta) {
+      if (!meta) return '';
+      if (window.UI && typeof window.UI.formatSentinelMetaBadge === 'function') {
+        return window.UI.formatSentinelMetaBadge(meta);
+      }
+      const isAr = !window.I18N || window.I18N.lang === 'ar';
+      const dateStr = String(meta.capture_date || '—');
+      const cloudVal = (meta.cloud_pct != null && Number.isFinite(Number(meta.cloud_pct)))
+        ? Number(meta.cloud_pct).toFixed(1).replace(/\.0$/, '')
+        : '—';
+      const resM = meta.resolution_m != null ? meta.resolution_m : 10;
+      return isAr
+        ? `التصوير: ${dateStr} | السحب: ${cloudVal}% | ${resM}م (Sentinel-2)`
+        : `Imagery: ${dateStr} | Cloud: ${cloudVal}% | ${resM}m (Sentinel-2)`;
+    }
+
+    mountSentinelLayerControl() {
+      const mapContainer = document.getElementById(this.containerId);
+      if (!mapContainer) return;
+
+      const prev = document.getElementById('je-s2-layer-control');
+      if (prev) prev.remove();
+
+      const ctrl = document.createElement('div');
+      ctrl.id = 'je-s2-layer-control';
+      ctrl.className = 'je-s2-layer-control';
+      mapContainer.appendChild(ctrl);
+      this.sentinelControlEl = ctrl;
+
+      if (window.L && L.DomEvent) {
+        L.DomEvent.disableClickPropagation(ctrl);
+        L.DomEvent.disableScrollPropagation(ctrl);
+      }
+      this.renderSentinelLayerControl();
+    }
+
+    renderSentinelLayerControl() {
+      const ctrl = this.sentinelControlEl || document.getElementById('je-s2-layer-control');
+      if (!ctrl) return;
+      const lbl = this._getSentinelLabels();
+      const st = this.sentinelState;
+      const isS2Active = st.mode === 'rgb' || st.mode === 'ndvi';
+      const pct = Math.round((st.opacity != null ? st.opacity : 0.85) * 100);
+      const layerSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>';
+      const spinnerSvg = '<svg class="je-s2-spinner" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>';
+      const alertSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#F59E0B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex-shrink:0;margin-top:1px;"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>';
+
+      const metaText = (isS2Active && st.meta) ? this._formatSentinelMeta(st.meta) : '';
+
+      ctrl.innerHTML = `
+        <div class="je-s2-switcher" role="group" aria-label="${lbl.controlLabel}">
+          <button type="button" class="je-s2-pill${st.mode === 'basemap' ? ' active' : ''}" data-s2-mode="basemap">${layerSvg}<span>${lbl.basemap}</span></button>
+          <button type="button" class="je-s2-pill${st.mode === 'rgb' ? ' active' : ''}" data-s2-mode="rgb">${lbl.rgb}</button>
+          <button type="button" class="je-s2-pill${st.mode === 'ndvi' ? ' active' : ''}" data-s2-mode="ndvi">${lbl.ndvi}</button>
+        </div>
+        ${st.loading ? `<div class="je-s2-loading" role="status">${spinnerSvg}<span>${lbl.loading}</span></div>` : ''}
+        ${isS2Active ? `
+          <div class="je-s2-opacity-row">
+            <label class="je-s2-opacity-label" for="je-s2-opacity-range">${lbl.opacity}</label>
+            <input type="range" id="je-s2-opacity-range" class="je-s2-opacity-slider" min="0" max="100" step="1" value="${pct}" aria-label="${lbl.opacity}">
+            <span class="je-s2-opacity-val" id="je-s2-opacity-val" dir="ltr">${pct}%</span>
+          </div>
+        ` : ''}
+        ${(st.mode === 'ndvi' && st.meta) ? `
+          <div class="je-s2-ndvi-legend">
+            <div class="je-s2-ndvi-bar" dir="ltr" aria-hidden="true"></div>
+            <div class="je-s2-ndvi-labels">
+              <span>${lbl.ndviBare}</span>
+              <span>${lbl.ndviDense}</span>
+            </div>
+          </div>
+        ` : ''}
+        ${metaText ? `
+          <div class="je-s2-meta-badge" id="je-s2-meta-badge" dir="${lbl.isAr ? 'rtl' : 'ltr'}">
+            <span>${metaText}</span>
+          </div>
+        ` : ''}
+        ${st.errorMsg ? `
+          <div class="je-s2-notice" role="alert">
+            <div style="display:flex;align-items:flex-start;gap:5px;">
+              ${alertSvg}
+              <span id="je-s2-notice-text"></span>
+            </div>
+            <button type="button" class="je-s2-notice-dismiss" id="je-s2-notice-dismiss" aria-label="${lbl.dismiss}">×</button>
+          </div>
+        ` : ''}
+      `;
+
+      const noticeTextEl = ctrl.querySelector('#je-s2-notice-text');
+      if (noticeTextEl && st.errorMsg) {
+        noticeTextEl.textContent = st.errorMsg;
+      }
+
+      ctrl.querySelectorAll('.je-s2-pill').forEach(btn => {
+        btn.onclick = (ev) => {
+          if (ev) ev.stopPropagation();
+          const m = btn.getAttribute('data-s2-mode');
+          this.setSentinelMode(m);
+        };
+      });
+
+      const slider = ctrl.querySelector('#je-s2-opacity-range');
+      const valEl = ctrl.querySelector('#je-s2-opacity-val');
+      if (slider) {
+        slider.oninput = (ev) => {
+          const pctVal = Math.max(0, Math.min(100, Number(ev.target.value)));
+          this.sentinelState.opacity = pctVal / 100.0;
+          if (valEl) valEl.textContent = `${pctVal}%`;
+          if (this.sentinelOverlayLayer && typeof this.sentinelOverlayLayer.setOpacity === 'function') {
+            this.sentinelOverlayLayer.setOpacity(this.sentinelState.opacity);
+          }
+        };
+      }
+
+      const dismissBtn = ctrl.querySelector('#je-s2-notice-dismiss');
+      if (dismissBtn) {
+        dismissBtn.onclick = (ev) => {
+          if (ev) ev.stopPropagation();
+          this.sentinelState.errorMsg = null;
+          this.renderSentinelLayerControl();
+        };
+      }
+    }
+
+    clearSentinelOverlay() {
+      if (this.sentinelOverlayLayer && this.map && this.map.hasLayer(this.sentinelOverlayLayer)) {
+        this.map.removeLayer(this.sentinelOverlayLayer);
+      }
+      this.sentinelOverlayLayer = null;
+    }
+
+    setSentinelMode(mode) {
+      const m = String(mode || 'basemap').toLowerCase();
+      if (!['basemap', 'rgb', 'ndvi'].includes(m)) return;
+
+      if (this.sentinelState.abortCtrl) {
+        try { this.sentinelState.abortCtrl.abort(); } catch (_) {}
+        this.sentinelState.abortCtrl = null;
+      }
+
+      this.sentinelState.mode = m;
+      this.sentinelState.errorMsg = null;
+
+      if (m === 'basemap') {
+        this.sentinelState.seq++;
+        this.sentinelState.loading = false;
+        this.sentinelState.meta = null;
+        this.clearSentinelOverlay();
+        this.renderSentinelLayerControl();
+        return;
+      }
+
+      this.fetchSentinelOverlay();
+    }
+
+    setSentinelLocation(lat, lon, opts = {}) {
+      const latN = Number(lat);
+      const lonN = Number(lon);
+      if (!Number.isFinite(latN) || !Number.isFinite(lonN)) return;
+
+      const prevLat = Number(this.sentinelState.lat);
+      const prevLon = Number(this.sentinelState.lon);
+      const moved = !Number.isFinite(prevLat) || !Number.isFinite(prevLon) ||
+        Math.abs(latN - prevLat) > 0.002 || Math.abs(lonN - prevLon) > 0.002;
+
+      this.sentinelState.lat = latN;
+      this.sentinelState.lon = lonN;
+
+      if ((this.sentinelState.mode === 'rgb' || this.sentinelState.mode === 'ndvi') && (moved || opts.force || !this.sentinelState.meta)) {
+        this.fetchSentinelOverlay();
+      }
+    }
+
+    async fetchSentinelOverlay() {
+      if (!this.map) return;
+      const mode = this.sentinelState.mode;
+      if (mode !== 'rgb' && mode !== 'ndvi') return;
+
+      let lat = Number(this.sentinelState.lat);
+      let lon = Number(this.sentinelState.lon);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+        if (this.activeCorners && this.activeCorners.length >= 3) {
+          const c = computeCentroid(this.activeCorners);
+          lat = c[0];
+          lon = c[1];
+        } else {
+          const c = this.map.getCenter();
+          lat = c.lat;
+          lon = c.lng;
+        }
+      }
+
+      if (this.sentinelState.abortCtrl) {
+        try { this.sentinelState.abortCtrl.abort(); } catch (_) {}
+      }
+      const ac = new AbortController();
+      this.sentinelState.abortCtrl = ac;
+      const reqSeq = ++this.sentinelState.seq;
+
+      this.sentinelState.loading = true;
+      this.sentinelState.errorMsg = null;
+      this.renderSentinelLayerControl();
+
+      const lbl = this._getSentinelLabels();
+      const timeoutId = setTimeout(() => ac.abort(), 22000);
+
+      try {
+        const apiBase = (window.API && window.API.CONFIG && window.API.CONFIG.apiBase) ? window.API.CONFIG.apiBase : '';
+        const epPath = (window.API && window.API.EP && window.API.EP.satellite_latest_imagery)
+          ? window.API.EP.satellite_latest_imagery
+          : '/api/satellite/latest-imagery';
+        const url = new URL(apiBase + epPath, window.location.origin);
+        url.searchParams.set('lat', lat.toFixed(5));
+        url.searchParams.set('lon', lon.toFixed(5));
+        url.searchParams.set('mode', mode);
+        url.searchParams.set('days_back', '30');
+
+        const headers = { Accept: 'application/json' };
+        try {
+          const rawSess = localStorage.getItem('je_session') || sessionStorage.getItem('je_session');
+          const sess = rawSess ? JSON.parse(rawSess) : null;
+          if (sess && sess.token) headers.Authorization = 'Bearer ' + sess.token;
+        } catch (_) {}
+
+        const resp = await fetch(url.toString(), {
+          method: 'GET',
+          headers,
+          signal: ac.signal,
+          credentials: 'same-origin',
+          referrerPolicy: 'no-referrer'
+        });
+
+        let data = null;
+        try { data = await resp.json(); } catch (_) {}
+
+        if (reqSeq !== this.sentinelState.seq) return;
+
+        if (!resp.ok || !data || !data.tile_url) {
+          const detail = (data && (data.detail || data.message)) ? String(data.detail || data.message) : '';
+          const fallbackMsg = resp.status === 404
+            ? lbl.fallbackNoScene
+            : (detail ? `${lbl.fallbackUnavailable} (${detail.slice(0, 110)})` : lbl.fallbackUnavailable);
+          throw { status: resp.status, message: fallbackMsg };
+        }
+
+        this.clearSentinelOverlay();
+        const s2Layer = L.tileLayer(data.tile_url, {
+          opacity: this.sentinelState.opacity,
+          zIndex: 250,
+          maxNativeZoom: 14,
+          maxZoom: 20,
+          attribution: data.source || 'Sentinel-2 L2A (GEE)'
+        });
+
+        let s2TileFailCount = 0;
+        s2Layer.on('tileerror', () => {
+          s2TileFailCount++;
+          if (s2TileFailCount > 8 && this.sentinelOverlayLayer === s2Layer) {
+            this.clearSentinelOverlay();
+            this.sentinelState.mode = 'basemap';
+            this.sentinelState.meta = null;
+            this.sentinelState.errorMsg = lbl.fallbackUnavailable;
+            this.renderSentinelLayerControl();
+          }
+        });
+
+        s2Layer.addTo(this.map);
+        s2Layer.bringToFront();
+        if (this.pixelGridGroup && typeof this.pixelGridGroup.bringToFront === 'function') {
+          this.pixelGridGroup.bringToFront();
+        }
+        this.sentinelOverlayLayer = s2Layer;
+        this.sentinelState.meta = data;
+        this.sentinelState.loading = false;
+        this.sentinelState.errorMsg = null;
+        this.renderSentinelLayerControl();
+      } catch (err) {
+        if (err && err.name === 'AbortError') {
+          if (reqSeq === this.sentinelState.seq) {
+            this.sentinelState.loading = false;
+            this.sentinelState.mode = 'basemap';
+            this.sentinelState.meta = null;
+            this.clearSentinelOverlay();
+            this.sentinelState.errorMsg = lbl.fallbackUnavailable;
+            this.renderSentinelLayerControl();
+          }
+          return;
+        }
+        if (reqSeq !== this.sentinelState.seq) return;
+        this.clearSentinelOverlay();
+        this.sentinelState.loading = false;
+        this.sentinelState.mode = 'basemap';
+        this.sentinelState.meta = null;
+        this.sentinelState.errorMsg = (err && err.message) ? err.message : lbl.fallbackUnavailable;
+        this.renderSentinelLayerControl();
+      } finally {
+        clearTimeout(timeoutId);
+      }
     }
   }
 
