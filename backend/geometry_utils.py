@@ -389,10 +389,11 @@ def check_polygon_overlap(
     new_max_x = max(p[0] for p in new_xy)
     new_min_y = min(p[1] for p in new_xy)
     new_max_y = max(p[1] for p in new_xy)
+    exclude_id_norm = str(exclude_farm_id).strip() if exclude_farm_id is not None and str(exclude_farm_id).strip() else None
 
     for existing in existing_farms:
         ex_id = existing.get("farm_id") or existing.get("schedule_id")
-        if exclude_farm_id and ex_id and str(ex_id) == str(exclude_farm_id):
+        if exclude_id_norm and ex_id and str(ex_id).strip() == exclude_id_norm:
             continue
 
         ex_name = (existing.get("farm_name") or existing.get("zone_name") or ex_id or "").strip() or str(ex_id or "مزرعة مسجلة")
@@ -551,9 +552,10 @@ def check_point_overlap(
     min_clearance_m: float = MIN_ADJACENT_CLEARANCE_METERS,
 ) -> None:
     """Checks if a single (lat, lon) coordinate falls inside or within 5m of any existing farm polygon."""
+    exclude_id_norm = str(exclude_farm_id).strip() if exclude_farm_id is not None and str(exclude_farm_id).strip() else None
     for existing in existing_farms:
         ex_id = existing.get("farm_id") or existing.get("schedule_id")
-        if exclude_farm_id and ex_id and str(ex_id) == str(exclude_farm_id):
+        if exclude_id_norm and ex_id and str(ex_id).strip() == exclude_id_norm:
             continue
         ex_name = (existing.get("farm_name") or existing.get("zone_name") or ex_id or "").strip() or str(ex_id or "مزرعة مسجلة")
         _, _, conflict_detail = build_overlap_messages(ex_name)

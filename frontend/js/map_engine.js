@@ -1017,7 +1017,7 @@
           </div>
           <div class="je-map-float-card" id="je-float-telemetry-card">
             <div class="je-float-card-head">
-              <strong>${isAr ? 'مؤشرات الحقل (مربعات 10م × 10م)' : 'Field Grid (10m × 10m Squares)'}</strong>
+              <strong>${isAr ? 'حالة الحقل (مربعات 10م × 10م)' : 'Field Grid (10m × 10m Squares)'}</strong>
             </div>
             <div class="je-float-grid">
               ${telemetryCardBody}
@@ -1820,6 +1820,9 @@
 
     loadPolygon(coordsOrGeojson, isLocked = false, farmId = null) {
       this.registrationMode = false;
+      this.isDrawing = false;
+      const mapCanvas = document.getElementById(this.containerId);
+      if (mapCanvas) mapCanvas.style.cursor = '';
       this.clearDrawing();
       this.isLocked = Boolean(isLocked);
       this.activeFarmId = farmId;

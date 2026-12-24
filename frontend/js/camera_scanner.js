@@ -629,7 +629,7 @@
       if (!this.stream || !videoEl) return;
       captureBtn.disabled = true;
       const originalHtml = captureBtn.innerHTML;
-      captureBtn.innerHTML = `<span>${escHtml(this.t('analyzing_leaf', 'جارٍ الفحص والتشخيص...'))}</span>`;
+      captureBtn.innerHTML = `<span>${escHtml(this.isAr() ? 'جاري تحليل الورقة...' : this.t('analyzing_leaf', 'Analyzing leaf...'))}</span>`;
 
       try {
         const width = videoEl.videoWidth || 640;
@@ -659,9 +659,14 @@
 
     async sendDiagnoseRequest(file, resultContainer) {
       if (!resultContainer) return;
+      const isAr = this.isAr();
+      const progressMsg = isAr
+        ? 'جاري تحليل الورقة وتوليد خريطة الإصابة...'
+        : 'Analyzing leaf and generating infection heatmap...';
       resultContainer.innerHTML = `
-        <div class="card-craft" style="text-align:center;padding:24px;" role="status">
-          <p style="margin:0;font-size:1rem;line-height:1.6;color:var(--text-secondary);">${escHtml(this.t('loading_model', 'جارٍ تحليل الورقة وحساب خريطة الانتباه الحراري...'))}</p>
+        <div class="card-craft" style="text-align:center;padding:24px;display:flex;flex-direction:column;align-items:center;gap:10px;" role="status">
+          <svg class="je-s2-spinner" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--brand-emerald)" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
+          <p style="margin:0;font-size:1rem;line-height:1.6;color:var(--text-secondary);font-weight:600;">${escHtml(progressMsg)}</p>
         </div>
       `;
 
@@ -680,7 +685,7 @@
           fd.append('leaf_species', this.speciesSelectEl.value);
         }
 
-        const res = await window.API.upload(window.API.EP.diagnose, fd);
+        const res = await window.API.upload(window.API.EP.diagnose, fd, { timeout: 120000 });
 
         if (this.activeBlobUrl) URL.revokeObjectURL(this.activeBlobUrl);
         this.activeBlobUrl = URL.createObjectURL(file);
@@ -691,8 +696,21 @@
           this.options.onDiagnoseComplete(res);
         }
       } catch (err) {
-        resultContainer.innerHTML = '';
-        if (window.UI && window.UI.fail) window.UI.fail(err);
+        if (err && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+          const timeoutTxt = isAr
+            ? 'استغرق تحليل الورقة وقتاً أطول من المعتاد. يرجى المحاولة مرة أخرى.'
+            : 'Leaf analysis took longer than expected (120s timeout). Please try again.';
+          resultContainer.innerHTML = `
+            <div class="card-craft" role="alert" style="border:1px solid #f59e0b;background:rgba(245,158,11,0.08);padding:16px;">
+              <strong style="color:#b45309;display:block;margin-bottom:4px;">${escHtml(isAr ? 'انتهى وقت التحليل' : 'Analysis Timeout')}</strong>
+              <p style="margin:0;color:var(--text-primary);font-size:0.95rem;">${escHtml(timeoutTxt)}</p>
+            </div>
+          `;
+          if (window.UI && window.UI.toast) window.UI.toast(timeoutTxt);
+        } else {
+          resultContainer.innerHTML = '';
+          if (window.UI && window.UI.fail) window.UI.fail(err);
+        }
       }
     }
 

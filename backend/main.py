@@ -93,13 +93,15 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"Database startup notice: {e}")
     scheduler_task = asyncio.create_task(_satellite_scheduler_loop())
+    warmup_task = asyncio.create_task(asyncio.to_thread(leaf_disease_service.warmup))
     yield
     # Shutdown hook
-    scheduler_task.cancel()
-    try:
-        await scheduler_task
-    except asyncio.CancelledError:
-        pass
+    for bg_task in (scheduler_task, warmup_task):
+        bg_task.cancel()
+        try:
+            await bg_task
+        except asyncio.CancelledError:
+            pass
     logger.info("Shutting down Jordan's Eye Web Platform Engine.")
 
 

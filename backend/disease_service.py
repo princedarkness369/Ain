@@ -21,8 +21,10 @@ import base64
 import io
 import json
 import logging
+import os
 import re
 import tempfile
+import threading
 import time
 import zipfile
 from datetime import datetime, timezone
@@ -387,8 +389,8 @@ def preprocess_image_tensor(
 ) -> torch.Tensor:
     """Preprocesses RGB image to [-1.0, 1.0] matching Keras MobileNetV2 Rescaling(1/127.5, -1)."""
     resized = img.resize((img_size, img_size), Image.Resampling.BILINEAR).convert("RGB")
-    raw_bytes = resized.tobytes()
-    t = torch.tensor(list(raw_bytes), dtype=torch.uint8).view(img_size, img_size, 3)
+    raw_bytes = bytearray(resized.tobytes())
+    t = torch.frombuffer(raw_bytes, dtype=torch.uint8).view(img_size, img_size, 3)
     t = t.permute(2, 0, 1).float() * (1.0 / 127.5) - 1.0
     return t.unsqueeze(0).to(device)
 
@@ -399,9 +401,9 @@ def _extract_leaf_visual_features(img: Image.Image) -> Dict[str, float]:
     Used for Stage 1 species disambiguation (e.g. Lemon/Citrus vs Tomato/Peach)
     and Stage 2 chlorosis/spotting evaluation.
     """
-    small = img.resize((128, 128)).convert("RGB")
-    raw = small.tobytes()
-    t = torch.tensor(list(raw), dtype=torch.uint8).view(128, 128, 3).float() / 255.0
+    small = img.resize((128, 128), Image.Resampling.BILINEAR).convert("RGB")
+    raw = bytearray(small.tobytes())
+    t = torch.frombuffer(raw, dtype=torch.uint8).view(128, 128, 3).float() / 255.0
     r, g, b = t[:, :, 0], t[:, :, 1], t[:, :, 2]
 
     max_c = torch.maximum(torch.maximum(r, g), b)
@@ -541,10 +543,12 @@ def _query_ollama_vision(
     cnn_hint: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Hybrid vision verification via local Ollama (qwen2-vl:7b) with strict 6s timeout.
-    Gracefully falls back to standalone CNN if Ollama is offline or times out.
+    Hybrid vision verification via local Ollama (qwen2-vl:7b) with strict fast-fail timeout.
+    Gracefully falls back to standalone CNN if Ollama is offline or running in cloud without local Ollama.
     """
     try:
+        if os.getenv("FLY_APP_NAME") and ("localhost" in OLLAMA_BASE_URL or "127.0.0.1" in OLLAMA_BASE_URL):
+            return {"used": False, "model": OLLAMA_VISION_MODEL, "status": "skipped_cloud_no_local_ollama"}
         b64_img = base64.b64encode(image_bytes).decode("utf-8")
         crop_ctx = (farm_context or {}).get("crop_type") or "unknown"
         prompt = (
@@ -560,7 +564,7 @@ def _query_ollama_vision(
             "stream": False,
             "options": {"temperature": 0.1, "num_predict": 180},
         }
-        res = requests.post(f"{OLLAMA_BASE_URL}/api/generate", json=payload, timeout=6.0)
+        res = requests.post(f"{OLLAMA_BASE_URL}/api/generate", json=payload, timeout=(1.5, 4.0))
         if res.status_code != 200:
             return {"used": False, "model": OLLAMA_VISION_MODEL, "status": f"http_{res.status_code}"}
         raw_text = (res.json().get("response") or "").strip()
@@ -766,6 +770,8 @@ class PlantDiseaseService:
         self.backbone_name: str = "Disease-First MobileNetV2 MTL"
         self.model_version: str = "unknown"
         self.device: str = "cpu"
+        self._warmed_up: bool = False
+        self._inference_lock = threading.Lock()
         self._load_model()
 
     def _load_model(self):
@@ -809,6 +815,27 @@ class PlantDiseaseService:
             f"input_shape=({self.img_size}x{self.img_size}x3)"
         )
 
+    def warmup(self) -> None:
+        """Runs a single dummy (1, 224, 224, 3) prediction + Grad-CAM warmup to eliminate cold-start latency."""
+        if self._warmed_up or self.model is None:
+            return
+        t0 = time.perf_counter()
+        try:
+            # Dummy input matching (1, 224, 224, 3) converted to PyTorch NCHW (1, 3, 224, 224)
+            dummy_nchw = torch.zeros((1, 3, self.img_size, self.img_size), dtype=torch.float32, device=self.device)
+            with self._inference_lock:
+                if self._warmed_up or self.model is None:
+                    return
+                with torch.no_grad():
+                    disease_logits, _, _ = self.model(dummy_nchw)
+                top_idx = int(torch.argmax(disease_logits[0]).item()) if disease_logits.numel() else 0
+                dummy_img = Image.new("RGB", (self.img_size, self.img_size), (48, 120, 48))
+                self._generate_gradcam(dummy_nchw, dummy_img, top_idx)
+                self._warmed_up = True
+            logger.info("MobileNetV2 disease model warmup completed in %.1f ms", (time.perf_counter() - t0) * 1000.0)
+        except Exception as exc:
+            logger.warning(f"Plant disease model warmup notice: {exc}")
+
     def _generate_gradcam(
         self,
         input_tensor: torch.Tensor,
@@ -817,7 +844,7 @@ class PlantDiseaseService:
     ) -> Optional[str]:
         """Computes Grad-CAM heatmap on the final MobileNetV2 backbone conv feature map (out_relu)."""
         try:
-            self.model.zero_grad()
+            self.model.zero_grad(set_to_none=True)
             x_grad = input_tensor.clone().detach().requires_grad_(True)
             disease_logits, _, feat_map = self.model(x_grad)
             feat_map.retain_grad()
@@ -840,22 +867,32 @@ class PlantDiseaseService:
             else:
                 cam = torch.zeros_like(cam)
 
+            # Cap display overlay resolution at 512px max dimension so camera photos encode in <15ms
             orig_w, orig_h = orig_img.size
+            max_dim = 512
+            if max(orig_w, orig_h) > max_dim:
+                scale = max_dim / float(max(orig_w, orig_h))
+                disp_w = max(1, int(round(orig_w * scale)))
+                disp_h = max(1, int(round(orig_h * scale)))
+                disp_img = orig_img.resize((disp_w, disp_h), Image.Resampling.BILINEAR).convert("RGB")
+            else:
+                disp_w, disp_h = orig_w, orig_h
+                disp_img = orig_img.convert("RGB")
+
             cam_resized = F.interpolate(
-                cam, size=(orig_h, orig_w), mode="bilinear", align_corners=False
+                cam, size=(disp_h, disp_w), mode="bilinear", align_corners=False
             )[0, 0]
 
-            cam_bytes_tensor = (cam_resized * 255.0).clamp(0, 255).to(torch.uint8)
-            flat_bytes = bytes(cam_bytes_tensor.contiguous().view(-1).tolist())
-
-            cam_gray = Image.frombytes("L", (orig_w, orig_h), flat_bytes)
+            cam_bytes_tensor = (cam_resized * 255.0).clamp(0, 255).to(torch.uint8).contiguous().cpu()
+            flat_bytes = bytes(cam_bytes_tensor.view(-1).tolist())
+            cam_gray = Image.frombytes("L", (disp_w, disp_h), flat_bytes)
             heatmap_colored = ImageOps.colorize(
                 cam_gray, black=(20, 20, 100), white=(255, 30, 0), mid=(255, 180, 0)
             )
-            blended = Image.blend(orig_img.convert("RGB"), heatmap_colored, alpha=0.38)
+            blended = Image.blend(disp_img, heatmap_colored, alpha=0.38)
 
             buf = io.BytesIO()
-            blended.save(buf, format="PNG")
+            blended.save(buf, format="PNG", optimize=False)
             b64_str = base64.b64encode(buf.getvalue()).decode("utf-8")
             return f"data:image/png;base64,{b64_str}"
         except Exception as e:
@@ -1032,10 +1069,11 @@ class PlantDiseaseService:
         x = preprocess_image_tensor(img, self.img_size, self.device)
 
         t_start = time.perf_counter()
-        with torch.no_grad():
-            disease_logits, crop_logits, _ = self.model(x)
-            probs = torch.softmax(disease_logits, dim=1)[0]
-            crop_probs = torch.softmax(crop_logits, dim=1)[0]
+        with self._inference_lock:
+            with torch.no_grad():
+                disease_logits, crop_logits, _ = self.model(x)
+                probs = torch.softmax(disease_logits, dim=1)[0]
+                crop_probs = torch.softmax(crop_logits, dim=1)[0]
         inference_latency_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
 
         idx = int(torch.argmax(probs).item())
@@ -1137,7 +1175,8 @@ class PlantDiseaseService:
 
         gradcam_b64 = None
         if generate_heatmap:
-            gradcam_b64 = self._generate_gradcam(x, img, idx)
+            with self._inference_lock:
+                gradcam_b64 = self._generate_gradcam(x, img, idx)
 
         combined_ar = f"{sp_meta['ar']} — {stage2['health_status_ar']}"
         combined_en = f"{sp_meta['en']} — {stage2['health_status_en']}"

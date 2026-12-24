@@ -14,7 +14,7 @@ const EP={
   farms_check_overlap: '/api/farms/check-overlap',
   pixels: '/api/pixel-live',
   diagnoses: '/api/diagnoses',
-  diagnose: '/api/diagnose',
+  diagnose: '/api/disease/diagnose',
   studies: '/api/regional-studies',
   assignments: '/api/assignments',
   field_report: '/api/agronomist/field-report',
@@ -77,8 +77,14 @@ async function request(method,path,o={}){
     body=JSON.stringify(o.body);
   }
 
+  const isDiagnose=String(path||'').includes('diagnose');
+  const timeoutMs=o.timeout||(isDiagnose?120000:8000);
   const ac=new AbortController();
-  const to=setTimeout(()=>ac.abort(),o.timeout||8000);
+  const to=setTimeout(()=>{
+    const reasonMsg=`Request timed out after ${Math.round(timeoutMs/1000)}s (${path})`;
+    try{ac.abort(new DOMException(reasonMsg,'TimeoutError'));}
+    catch(_){ac.abort(reasonMsg);}
+  },timeoutMs);
   try{
     const r=await fetch(u,{
       method,
@@ -128,6 +134,6 @@ window.API={
   put:(p,b,o)=>request('PUT',p,{...o,body:b}),
   patch:(p,b,o)=>request('PATCH',p,{...o,body:b}),
   del:(p,o)=>request('DELETE',p,o),
-  upload:(p,f)=>request('POST',p,{form:f,timeout:90000})
+  upload:(p,f,o)=>request('POST',p,{...(o||{}),form:f,timeout:(o&&o.timeout)||(String(p||'').includes('diagnose')?120000:90000)})
 };
 })();

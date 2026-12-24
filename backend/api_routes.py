@@ -15,6 +15,7 @@ Exposes endpoints for:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hmac
 import io
@@ -34,6 +35,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile, s
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field, field_validator
+from starlette.concurrency import run_in_threadpool
 
 from config import (
     RAG_DOCUMENTS_DIR,
@@ -579,6 +581,8 @@ class OverlapCheckRequest(BaseModel):
     lat: Optional[float] = None
     lon: Optional[float] = None
     exclude_farm_id: Optional[str] = None
+    farm_id: Optional[str] = None
+    current_farm_id: Optional[str] = None
 
 
 class FarmUpdateRequest(BaseModel):
@@ -1271,12 +1275,13 @@ def api_check_farm_overlap(request: OverlapCheckRequest):
     farms/study zones in PostgreSQL. Returns HTTP 409 Conflict if any overlap exists.
     """
     try:
+        effective_exclude_id = request.exclude_farm_id or request.farm_id or request.current_farm_id
         return check_spatial_overlap_against_db(
             boundary_geojson=request.boundary_geojson,
             boundary_coords=request.boundary_coords,
             lat=request.lat,
             lon=request.lon,
-            exclude_farm_id=request.exclude_farm_id,
+            exclude_farm_id=effective_exclude_id,
         )
     except FarmOverlapConflictError as oce:
         return _overlap_conflict_response(oce)
@@ -1300,6 +1305,19 @@ def api_create_farm(
     """
     try:
         effective_owner = request.owner_id or ((token_payload.get("user_id") or token_payload.get("sub")) if token_payload else None)
+
+        # Pre-check spatial overlap strictly BEFORE inserting the new farm into PostgreSQL
+        if request.boundary_geojson is not None or request.boundary_coords is not None or (
+            request.center_lat is not None and request.center_lon is not None
+        ):
+            check_spatial_overlap_against_db(
+                boundary_geojson=request.boundary_geojson,
+                boundary_coords=request.boundary_coords,
+                lat=request.center_lat,
+                lon=request.center_lon,
+                exclude_farm_id=None,
+            )
+
         farm = create_farm({
             "owner_id": effective_owner,
             "farm_name": request.farm_name,
@@ -3247,7 +3265,7 @@ def _build_disease_rag_and_recommendations(diag: Dict[str, Any]) -> Dict[str, An
 @router.post("/disease/predict", summary="Alias for Leaf Disease Prediction")
 @router.post("/diagnose", summary="Alias for Leaf Disease Diagnosis")
 @router.post("/vision/diagnose", summary="Alias for Vision Leaf Disease Diagnosis")
-def api_disease_diagnose(
+async def api_disease_diagnose(
     file: UploadFile = File(..., description="Plant leaf photo for MobileNet diagnostic"),
     farm_id: Optional[str] = Form(None),
     farm_name: Optional[str] = Form(None),
@@ -3268,7 +3286,7 @@ def api_disease_diagnose(
     4. Generates Grad-CAM visual heatmap & RAG-grounded treatment, and persists to DISEASE_DIAGNOSIS.
     """
     try:
-        content = file.file.read()
+        content = await file.read()
         species_hint = leaf_species if (leaf_species and leaf_species != "auto") else None
 
         farm_ctx: Dict[str, Any] = {
@@ -3281,7 +3299,7 @@ def api_disease_diagnose(
         }
         if farm_id and (not farm_name or not crop_type):
             try:
-                db_farm = get_farm_context(farm_id)
+                db_farm = await run_in_threadpool(get_farm_context, farm_id)
                 if db_farm:
                     if not farm_ctx["farm_name"]:
                         farm_ctx["farm_name"] = db_farm.get("farm_name")
@@ -3290,7 +3308,8 @@ def api_disease_diagnose(
             except Exception:
                 pass
 
-        diag = leaf_disease_service.diagnose_image(
+        diag = await run_in_threadpool(
+            leaf_disease_service.diagnose_image,
             content,
             generate_heatmap=True,
             leaf_species_hint=species_hint,
@@ -3314,7 +3333,7 @@ def api_disease_diagnose(
                 "ml_audit": diag.get("ml_audit"),
             }
 
-        bundle = _build_disease_rag_and_recommendations(diag)
+        bundle = await run_in_threadpool(_build_disease_rag_and_recommendations, diag)
         treatment_steps = list(bundle["treatment_steps"])
         farm_ctx_eval = diag.get("farm_context_analysis") or {}
 
@@ -3338,7 +3357,7 @@ def api_disease_diagnose(
                 if farm_ctx_eval.get("climate_link_ar"):
                     summary_parts.append(farm_ctx_eval["climate_link_ar"])
                 summary_parts.extend(treatment_steps)
-                write_disease_diagnosis({
+                await run_in_threadpool(write_disease_diagnosis, {
                     "diagnosis_id": diag_id,
                     "farm_id": farm_id,
                     "pixel_id": pixel_id,

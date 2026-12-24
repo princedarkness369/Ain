@@ -383,10 +383,10 @@ const T={
   drop_photo_title:["Drag a leaf photo here or click to choose","اسحب صورة الورقة إلى هنا أو انقر للاختيار"],
   diagnose_uploaded_btn:["Analyze Uploaded Photo","تحليل الصورة المرفوعة"],
   camera_permission_notice:["Could not start live camera. You can upload a leaf photo file instead.","تعذّر تشغيل الكاميرا مباشرة. يمكنك رفع صورة الورقة كملف."],
-  analyzing_leaf:["Analyzing leaf...","جارٍ الفحص والتشخيص..."],
-  loading_model:["Running MobileNetV3 classifier and generating Grad-CAM heatmap...","جارٍ تشغيل مصنف MobileNetV3 وحساب خريطة Grad-CAM..."],
+  analyzing_leaf:["Analyzing leaf...","جاري تحليل الورقة..."],
+  loading_model:["Analyzing leaf and generating infection heatmap...","جاري تحليل الورقة وتوليد خريطة الإصابة..."],
   captured_leaf:["Captured Leaf Photo","صورة الورقة الملتقطة"],
-  gradcam_heatmap:["Grad-CAM Activation Heatmap","خريطة التفعيل الحراري (Grad-CAM)"],
+  gradcam_heatmap:["Grad-CAM Activation Heatmap","خريطة الإصابة الحرارية"],
   treatment_protocol:["Treatment Protocol (Official RAG References)","طريقة العلاج حسب المراجع الرسمية (RAG)"],
   rag_excerpts_title:["Local Extension Library Excerpts:","مقتطفات مكتبة الإرشاد المحلية:"],
   official_sources_title:["Four Approved Official Sources:","المراجع الرسمية الأربعة المعتمدة:"],
@@ -624,9 +624,9 @@ const T={
   temperature:["Temperature","درجة الحرارة"],
   rainfall:["Rainfall","هطول الأمطار"],
   et0_label:["ET0 (mm/day)","التبخر-نتح ET0"],
-  ndvi_label:["NDVI","مؤشر الخضار NDVI"],
-  vci_label:["VCI (%)","حالة الغطاء VCI"],
-  ndwi_label:["NDWI","محتوى الماء NDWI"],
+  ndvi_label:["NDVI","كثافة الغطاء النباتي"],
+  vci_label:["VCI (%)","حالة الغطاء النباتي"],
+  ndwi_label:["NDWI","رطوبة النبات"],
   zone_added_ok:["Zone scheduled and initial satellite reading logged.","تمت جدولة المنطقة وتسجيل القراءة الفضائية الأولى."],
   zone_captured_ok:["New live satellite reading logged to PIXEL_LIVE.","تم تسجيل قراءة فضائية جديدة في PIXEL_LIVE."],
   zone_deleted_ok:["Zone schedule removed.","تم حذف جدولة المنطقة."],
@@ -643,8 +643,8 @@ const T={
   invalid_coords_range:["Enter valid Latitude (-90 to 90) and Longitude (-180 to 180).","يرجى إدخال خط عرض صحيح (-90 إلى 90) وخط طول صحيح (-180 إلى 180)."],
 
   // Dynamic JS controller strings
-  analyzing_satellite:["Running satellite analysis and computing drought indices...","جارٍ تحليل بيانات القمر الصناعي وحساب مؤشرات الجفاف..."],
-  analysis_complete:["Satellite analysis completed and drought indices updated!","تم إنجاز التحليل الفضائي وتحديث مؤشرات الجفاف بنجاح!"],
+  analyzing_satellite:["Running satellite analysis and computing drought indices...","جارٍ تحليل بيانات القمر الصناعي وتحديث حالة الحقل..."],
+  analysis_complete:["Satellite analysis completed and drought indices updated!","تم إنجاز التحليل الفضائي وتحديث حالة الحقل بنجاح!"],
   cancel_return_farms:["Cancel & Return to Farms","إلغاء والعودة إلى مزارعي"],
   draw_new_farm_guide:["Draw corners of the new farm on the satellite map:","حدد أركان المزرعة الجديدة على الخريطة الفضائية:"],
   active_farm_lbl:["Active Farm:","المزرعة النشطة:"],
@@ -806,6 +806,10 @@ const VALUE_MAP=[
 
   // Drought & Statuses
   [['normal_condition','normal condition','stable / normal','stable','normal','حالة طبيعية مستقرة','مستقر','لا يوجد جفاف'], ['Normal Condition','حالة طبيعية مستقرة']],
+  [['normal_healthy','normal healthy','normal - healthy','healthy / no drought','سليم / حالة طبيعية مستقرة'], ['Normal Healthy','سليم / حالة طبيعية مستقرة']],
+  [['moderate_watch','moderate watch','مراقبة متوسطة'], ['Moderate Watch','مراقبة متوسطة']],
+  [['severe_alert','severe alert','إنذار جفاف شديد'], ['Severe Alert','إنذار جفاف شديد']],
+  [['extreme_drought','extreme drought','جفاف حرج'], ['Extreme Drought','جفاف حرج']],
   [['optimal_vegetation','optimal vegetation','غطاء نباتي مثالي'], ['Optimal Vegetation','غطاء نباتي مثالي']],
   [['mild_drought','mild drought','جفاف خفيف'], ['Mild Drought','جفاف خفيف']],
   [['mild_stress','mild stress','إجهاد خفيف','إجهاد مائي خفيف'], ['Mild Stress','إجهاد مائي خفيف']],
@@ -933,7 +937,12 @@ const ICON_PATHS={
   wind:'<path d="M17.7 7.7a2.5 2.5 0 1 1 1.8 4.3H2"/><path d="M9.6 4.6A2 2 0 1 1 11 8H2"/><path d="M12.6 19.4A2 2 0 1 0 14 16H2"/>',
   cloud:'<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>',
   droplet:'<path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/>',
-  dew:'<path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/><path d="M9 14a3 3 0 0 0 3 3"/>',
+  dew:'<path d="M12 3l4.5 4.5a6.5 6.5 0 1 1-9 0L12 3z"/><path d="M9.5 14.5a2.5 2.5 0 0 0 2.5 2.5"/><path d="M4 21h16"/>',
+  leafSprout:'<path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/>',
+  leafDroplet:'<path d="M12 22v-5"/><path d="M12 17c-4 0-7-2.8-7-6.5C5 7 8 4 12 2c4 2 7 5 7 8.5 0 3.7-3 6.5-7 6.5Z"/><path d="M12 7.8c-1.3 1.4-1.9 2.4-1.9 3.3a1.9 1.9 0 1 0 3.8 0c0-.9-.6-1.9-1.9-3.3Z"/>',
+  soilWaves:'<path d="M3 7h18"/><path d="M3 12c2-1.4 4-1.4 6 0s4 1.4 6 0 4-1.4 6 0"/><path d="M3 17c2-1.4 4-1.4 6 0s4 1.4 6 0 4-1.4 6 0"/>',
+  leafShield:'<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>',
+  forecast:'<polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/>',
   spray:'<path d="M3 3h6v4H3z"/><path d="M6 7v14"/><path d="M10 5h4l2 2v12a2 2 0 0 1-2 2H10"/><path d="M18 9h3"/><path d="M18 13h3"/>'
 };
 function syncThemeUI(tVal){

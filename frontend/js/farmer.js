@@ -52,7 +52,13 @@ UI.boot('farmer',NAV,'farm_title',s=>{
   // Instant Automatic Satellite Trigger Handler (only runs after boundary non-overlap verification & saved farm)
   const triggerSatelliteAnalysis = async (data) => {
     try {
-      if (isAddingNewFarm || !cur() || !cur().farm_id) {
+      if (
+        isAddingNewFarm ||
+        window._jeFarmSubmitting ||
+        (window.appMap && window.appMap.registrationMode) ||
+        !cur() ||
+        !cur().farm_id
+      ) {
         return;
       }
       const lat = data.centroid ? data.centroid[0] : (data.lat != null ? data.lat : cur().center_lat);
@@ -75,7 +81,7 @@ UI.boot('farmer',NAV,'farm_title',s=>{
         is_locked: true
       });
 
-      toast(' ' + t('analyzing_satellite', 'جارٍ تحليل بيانات القمر الصناعي وحساب مؤشرات الجفاف...'));
+      toast(' ' + t('analyzing_satellite', 'جارٍ تحليل بيانات القمر الصناعي وتحديث حالة الحقل...'));
       const res = await API.post(API.EP.satellite_analyze + '?role=farmer', {
         lat: Number(lat),
         lon: Number(lon),
@@ -98,7 +104,7 @@ UI.boot('farmer',NAV,'farm_title',s=>{
       if (UI.renderDroughtVerdict) {
         UI.renderDroughtVerdict(res);
       }
-      const msg = t('analysis_complete', 'تم إنجاز التحليل الفضائي وتحديث مؤشرات الجفاف بنجاح!');
+      const msg = t('analysis_complete', 'تم إنجاز التحليل الفضائي وتحديث حالة الحقل بنجاح!');
       toast(msg);
     } catch (e) {
       if (e && e.status === 409 && window.appMap && typeof window.appMap.handleOverlapRejection === 'function') {
@@ -128,6 +134,12 @@ UI.boot('farmer',NAV,'farm_title',s=>{
 
   if (window.appMap) {
     window.appMap.options.onConfirmLocationAndAnalyze = triggerSatelliteAnalysis;
+    window.appMap.options.onPolygonChange = (data) => {
+      drawnBoundaryGeoJSON = data.geojson;
+      drawnBoundaryCoords = data.boundary_coords || data.coordinates || null;
+      drawnCentroid = data.centroid;
+      drawnAreaDunums = data.areaDunums;
+    };
   }
 
   try{
@@ -144,255 +156,6 @@ UI.boot('farmer',NAV,'farm_title',s=>{
       });
     }
   }catch(err){console.error('Farmer farm bar init error:', err);}
-
-  // --- Section 1: Farms Management (Strict Single-Farm Rule + Cadastral Engine) ---
-  const farmsSec=panel('farms','nav_farms',async sec=>{
-    ensureMapReady();
-
-    // Hook Map callback for geometry changes
-    if(window.appMap){
-      window.appMap.options.onPolygonChange=(data)=>{
-        drawnBoundaryGeoJSON=data.geojson;
-        drawnCentroid=data.centroid;
-        drawnAreaDunums=data.areaDunums;
-      };
-    }
-
-    try{
-      farms=API.list(await API.get(API.EP.farms,{owner_id:s.user_id})).filter(f=>String(f.owner_id)===String(s.user_id));
-      if(!farmId && farms.length>0) farmId=farms[0].farm_id;
-    }catch(err){
-      console.error('Error fetching farm:', err);
-      if(window.appMap){
-        window.appMap.panToBasin(s.assigned_region||'Deir_Alla');
-      }
-      return [
-        h('div',{class:'card-craft',style:'border-color:var(--brand-emerald);background:var(--brand-tint);padding:16px;'},
-          h('h4',{style:'color:var(--brand-emerald);margin:0 0 6px 0;'},' ' + t('error') + (err.status?' ('+err.status+')':'')),
-          h('p',{style:'margin:0;font-size:0.82rem;white-space:pre-wrap;'},err.detail||err.message||t('error'))
-        )
-      ];
-    }
-
-    // If no farm is registered yet OR user clicked to add another farm:
-    if(farms.length===0 || isAddingNewFarm){
-      if(window.appMap){
-        window.appMap.panToBasin(s.assigned_region||'Deir_Alla');
-        API.get(API.EP.farms_public_names,{exclude_owner_id:s.user_id,include_zones:'true'}).then(neighbors=>{
-          if(window.appMap && window.appMap.renderNeighborFarms){
-            window.appMap.renderNeighborFarms(API.list(neighbors));
-          }
-        }).catch(()=>{});
-      }
-      UI.setBreadcrumb(t('add_farm'));
-
-      const regCard = UI.buildSequentialFarmRegistrationCard({
-        session: s,
-        title: t('add_farm'),
-        cancelLabel: farms.length > 0 ? ('← ' + t('cancel_return_farms')) : null,
-        onCancel: farms.length > 0 ? (() => {
-          isAddingNewFarm = false;
-          sec.reload();
-        }) : null,
-        onSuccess: async (created) => {
-          isAddingNewFarm = false;
-          if (created && created.farm_id) setActiveFarmId(created.farm_id);
-          if (window._jeUniversalFarmBarCtrl && typeof window._jeUniversalFarmBarCtrl.refresh === 'function') {
-            await window._jeUniversalFarmBarCtrl.refresh(created && created.farm_id ? created.farm_id : null);
-          }
-          await sec.reload();
-          changed();
-        }
-      });
-
-      return [regCard];
-    }
-
-    // Farmer HAS registered farm(s)
-    const farm=cur()||farms[0];
-    farmId=farm.farm_id;
-    UI.setBreadcrumb(t('my_farm_profile')+' · '+farm.farm_name);
-
-    // Load farm boundary onto the satellite map & render 10m drought pixel grid
-    if(window.appMap){
-      if(farm.boundary_geojson){
-        window.appMap.loadPolygon(farm.boundary_geojson, farm.is_locked, farm.farm_id);
-      }else if(farm.center_lat && farm.center_lon){
-        window.appMap.flyTo([farm.center_lat, farm.center_lon], 16);
-      }else{
-        window.appMap.panToBasin(farm.region||'Deir_Alla');
-      }
-      if(farm.center_lat!=null && farm.center_lon!=null && UI.syncMapSentinelLocation){
-        UI.syncMapSentinelLocation(farm.center_lat, farm.center_lon);
-      }
-    }
-
-    const coordsDisplay=(farm.center_lat && farm.center_lon)
-      ? `${Number(farm.center_lat).toFixed(4)}° N, ${Number(farm.center_lon).toFixed(4)}° E`
-      : '—';
-
-    // Multiple farms switcher
-    const farmSwitcher = farms.length > 1 ? h('div',{class:'card-craft',style:'display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;margin-bottom:10px;background:var(--bg-surface-subtle);'},
-      h('div',{style:'display:flex;align-items:center;gap:8px;'},
-        h('span',{style:'font-weight:600;font-size:0.82rem;color:var(--text-secondary);'},t('active_farm_lbl')),
-        h('select',{
-          style:'font-size:0.85rem;font-weight:600;padding:4px 8px;min-height:32px;',
-          on:{change:async e=>{
-            farmId=e.target.value;
-            await sec.reload();
-            changed();
-          }}
-        },farms.map(f=>h('option',{value:f.farm_id,selected:String(f.farm_id)===String(farm.farm_id)},f.farm_name+' ('+formatEnum(f.crop_type||'')+')')))
-      ),
-      h('span',{class:'badge',style:'font-size:0.75rem;'},`${farms.length} ${t('farms_registered_count')}`)
-    ) : null;
-
-    const isLocked = Boolean(farm.is_locked);
-    const lockBadge = isLocked
-      ? h('span',{class:'badge',style:'background:rgba(16,163,127,0.14);color:#10A37F;border:1px solid rgba(16,163,127,0.32);font-weight:600;'},t('boundary_locked_badge','حدود معتمدة ومؤمنة'))
-      : h('span',{class:'badge',style:'background:rgba(245,158,11,0.14);color:#F59E0B;border:1px solid rgba(245,158,11,0.32);'},t('draft_boundary','حدود أولية قيد التحديد'));
-
-    const profileCard=h('div',{class:'card-craft'},
-      h('div',{class:'card-craft-header'},
-        h('div',{style:'display:flex;align-items:center;gap:8px;flex-wrap:wrap;'},
-          h('h4',{},t('my_farm_profile')+' — '+fmt(farm.farm_name)),
-          lockBadge
-        ),
-        badge(t(farm.region?farm.region.toLowerCase():'deir_alla')||farm.region,true)
-      ),
-      h('div',{class:'kpi-row'},
-        kpi(t('crop_type'),formatEnum(farm.crop_type)),
-        kpi(t('area_dunums'),farm.area_dunums),
-        kpi(t('soil_type'),formatEnum(farm.soil_type)),
-        kpi(t('irrigation_type'),formatEnum(farm.irrigation_type)),
-        kpi(t('centroid_coords'),coordsDisplay,'kpi-centroid')
-      )
-    );
-
-    // Clean Boundary Cadastre Status & Verification (Add/Edit/Delete consolidated in top Manage Farm dropdown)
-    let isEditingBoundaries=false;
-    const boundaryActions=h('div',{style:'display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;align-items:center;'});
-
-    if(!isLocked){
-      const editBoundaryBtn=h('button',{
-        type:'button',
-        class:'ghost',
-        style:'border-color:var(--border-hairline);',
-        on:{click:()=>{
-          if(!window.appMap)return;
-          isEditingBoundaries=!isEditingBoundaries;
-          if(isEditingBoundaries){
-            window.appMap.toggleDrawing();
-            editBoundaryBtn.textContent='• '+t('save');
-            saveBoundaryBtn.style.display='inline-flex';
-            toast(t('draw_corners'));
-          }else{
-            window.appMap.toggleDrawing();
-            editBoundaryBtn.textContent=' '+t('edit_corners');
-            saveBoundaryBtn.style.display='none';
-          }
-        }}
-      },' '+t('edit_corners'));
-
-      const saveBoundaryBtn=h('button',{
-        type:'button',
-        class:'primary',
-        style:'display:none;',
-        on:{click:async()=>{
-          if(!drawnBoundaryGeoJSON && !window.appMap.activeCorners.length){
-            return toast(t('draw_corners'));
-          }
-          try{
-            const updateData={
-              boundary_geojson:drawnBoundaryGeoJSON,
-              center_lat:drawnCentroid?drawnCentroid[0]:farm.center_lat,
-              center_lon:drawnCentroid?drawnCentroid[1]:farm.center_lon,
-              is_locked:true
-            };
-            if(drawnAreaDunums && drawnAreaDunums>0){
-              updateData.area_dunums=drawnAreaDunums;
-            }
-            await API.patch(API.EP.farms+'/'+API.enc(farm.farm_id),updateData);
-            toast(t('corners_saved'));
-            isEditingBoundaries=false;
-            editBoundaryBtn.textContent=' '+t('edit_corners');
-            saveBoundaryBtn.style.display='none';
-            await sec.reload();
-            changed();
-          }catch(e){
-            if(e&&e.status===409&&window.appMap&&typeof window.appMap.handleOverlapRejection==='function'){
-              const d=e.data||{};
-              window.appMap.handleOverlapRejection({
-                conflict:true,
-                conflicting_farm_id:d.conflicting_farm_id||null,
-                conflicting_farm_name:d.conflicting_farm_name||null,
-                detail:e.detail||e.message
-              });
-            }else{
-              fail(e);
-            }
-          }
-        }}
-      },'• '+t('save_corners')+' & '+t('lock_btn'));
-
-      boundaryActions.append(editBoundaryBtn,saveBoundaryBtn);
-    }else{
-      const unlockEditBtn=h('button',{
-        type:'button',
-        class:'ghost',
-        style:'border-color:var(--border-hairline);',
-        on:{click:()=>{
-          if(window.appMap) window.appMap.unlockForEditing();
-        }}
-      },t('edit_boundaries'));
-      boundaryActions.append(
-        unlockEditBtn,
-        h('span',{style:'font-size:0.78rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;'},
-          t('boundaries_verified_note')
-        )
-      );
-    }
-
-    // Edit Farm Form
-    let showEdit=false;
-    const editContainer=h('div');
-    const toggleBtn=h('button',{type:'button',class:'ghost',on:{click:()=>{
-      showEdit=!showEdit;
-      toggleBtn.textContent=showEdit?t('my_farm_profile'):t('edit_farm');
-      if(showEdit){
-        editContainer.replaceChildren(
-          h('h4',{style:'margin:12px 0 8px 0;'},t('edit_farm')),
-          form({
-            submit:t('update_farm_btn'),
-            reset:false,
-            fields:[
-              {name:'farm_name',label:t('farm_name'),value:farm.farm_name,required:true,maxlength:100},
-              {name:'crop_type',label:t('crop_type'),value:farm.crop_type,required:true,maxlength:60},
-              {name:'area_dunums',label:t('area_dunums'),type:'number',value:farm.area_dunums,min:0.01,max:100000,step:'any',required:true},
-              {name:'soil_type',label:t('soil_type'),value:farm.soil_type||'',maxlength:60},
-              {name:'irrigation_type',label:t('irrigation_type'),value:farm.irrigation_type||'',maxlength:60},
-              {name:'region',label:t('reg_region_label',t('region')),type:'text',required:true,maxlength:120,value:farm.region||s.assigned_region||''}
-            ],
-            onSubmit:async v=>{
-              await API.patch(API.EP.farms+'/'+API.enc(farm.farm_id),v);
-              toast(t('farm_updated'));
-              await sec.reload();
-              changed();
-            }
-          })
-        );
-      }else{
-        editContainer.replaceChildren();
-      }
-    }}},t('edit_farm'));
-
-    return[
-      profileCard,
-      boundaryActions,
-      h('div',{class:'row',style:'margin-top:0.8rem;gap:8px;'},toggleBtn),
-      editContainer
-    ].filter(Boolean);
-  });
 
   // --- Section 2: Specialized Irrigation Advisory (100% Practical Guidance) ---
   const adv=panel('advisory','nav_advisory',async()=>{
@@ -627,7 +390,8 @@ UI.boot('farmer',NAV,'farm_title',s=>{
             await window._jeUniversalFarmBarCtrl.refresh(created && created.farm_id ? created.farm_id : null);
           }
           await sec.reload();
-          changed();
+          adv.reload();
+          if(reportsSec&&typeof reportsSec.reload==='function')reportsSec.reload();
         }
       });
       return [regCard];
@@ -688,7 +452,7 @@ UI.boot('farmer',NAV,'farm_title',s=>{
           vcHost.replaceChildren(
             h('div',{class:'card-craft',style:'padding:14px;display:flex;align-items:center;gap:10px;color:var(--text-secondary);'},
               h('span',{class:'status-dot status-dot-optimal'}),
-              h('span',{},t('analyzing_satellite','جارٍ تحليل بيانات القمر الصناعي وحساب مؤشرات الجفاف...'))
+              h('span',{},t('analyzing_satellite','جارٍ تحليل بيانات القمر الصناعي وتحديث حالة الحقل...'))
             )
           );
         }
@@ -747,6 +511,6 @@ UI.boot('farmer',NAV,'farm_title',s=>{
     if(reportsSec&&typeof reportsSec.reload==='function')reportsSec.reload();
   });
 
-  return[myFarmsSec,farmsSec,adv,scanner,reportsSec,UI.ragPanel('rag','farmer',s),comm];
+  return[myFarmsSec,adv,scanner,reportsSec,UI.ragPanel('rag','farmer',s),comm];
 });
 })();

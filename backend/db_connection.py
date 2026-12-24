@@ -1537,16 +1537,20 @@ def get_farm_by_id(farm_id: str) -> Optional[Dict[str, Any]]:
     return get_farm_context(farm_id)
 
 
-def _load_all_spatial_parcels(db: Session) -> List[Dict[str, Any]]:
-    """Loads all registered farm boundaries and active study zone polygons from PostgreSQL."""
+def _load_all_spatial_parcels(db: Session, exclude_farm_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Loads all registered farm boundaries and active study zone polygons from PostgreSQL, optionally excluding a specific farm_id."""
+    exclude_clean = str(exclude_farm_id).strip() if exclude_farm_id is not None and str(exclude_farm_id).strip() else None
     parcels: List[Dict[str, Any]] = []
-    farm_rows = db.query(
+    farm_query = db.query(
         FarmHistory.farm_id,
         FarmHistory.farm_name,
         FarmHistory.boundary_geojson,
         FarmHistory.center_lat,
         FarmHistory.center_lon,
-    ).all()
+    )
+    if exclude_clean:
+        farm_query = farm_query.filter(FarmHistory.farm_id != exclude_clean)
+    farm_rows = farm_query.all()
     for f in farm_rows:
         parcels.append({
             "farm_id": f.farm_id,
@@ -1556,7 +1560,7 @@ def _load_all_spatial_parcels(db: Session) -> List[Dict[str, Any]]:
             "center_lon": f.center_lon,
         })
     try:
-        zone_rows = (
+        zone_query = (
             db.query(
                 MonitoringSchedule.schedule_id,
                 MonitoringSchedule.zone_name,
@@ -1565,8 +1569,10 @@ def _load_all_spatial_parcels(db: Session) -> List[Dict[str, Any]]:
                 MonitoringSchedule.lon,
             )
             .filter(MonitoringSchedule.is_active == True, MonitoringSchedule.boundary_geojson.isnot(None))
-            .all()
         )
+        if exclude_clean:
+            zone_query = zone_query.filter(MonitoringSchedule.schedule_id != exclude_clean)
+        zone_rows = zone_query.all()
         for z in zone_rows:
             parcels.append({
                 "farm_id": z.schedule_id,
@@ -1603,7 +1609,7 @@ def check_spatial_overlap_against_db(
     pts = parse_polygon_points(boundary_geojson, boundary_coords)
     db = SessionLocal()
     try:
-        all_existing = _load_all_spatial_parcels(db)
+        all_existing = _load_all_spatial_parcels(db, exclude_farm_id=exclude_farm_id)
         if len(pts) >= 3:
             ordered = ensure_simple_polygon_order(pts)
             c_lat, c_lon, area_m2, area_dunums = compute_polygon_centroid_and_area(ordered)
@@ -1677,12 +1683,14 @@ def create_farm(data: Dict[str, Any]) -> Dict[str, Any]:
             lat = float(reg_info["lat"])
             lon = float(reg_info["lon"])
 
-        # Mandatory Shapely anti-overlap check against ALL existing farms & study zones in PostgreSQL
-        all_existing = _load_all_spatial_parcels(db)
+        farm_id = data.get("farm_id") or f"FARM_{secrets.token_hex(4).upper()}"
+
+        # Mandatory Shapely anti-overlap check strictly BEFORE inserting the new farm into PostgreSQL
+        all_existing = _load_all_spatial_parcels(db, exclude_farm_id=farm_id)
         if len(ordered_pts) >= 3:
-            check_polygon_overlap(ordered_pts, all_existing)
+            check_polygon_overlap(ordered_pts, all_existing, exclude_farm_id=farm_id)
         elif raw_lat is not None and raw_lon is not None:
-            check_point_overlap(lat, lon, all_existing)
+            check_point_overlap(lat, lon, all_existing, exclude_farm_id=farm_id)
 
         owner_id = data.get("owner_id")
         if not owner_id:
@@ -1701,8 +1709,6 @@ def create_farm(data: Dict[str, Any]) -> Dict[str, Any]:
         )
         if owner:
             owner_id = owner.user_id
-
-        farm_id = data.get("farm_id") or f"FARM_{secrets.token_hex(4).upper()}"
 
         raw_area = data.get("area_dunums")
         area_val = (
@@ -1788,7 +1794,7 @@ def update_farm(farm_id: str, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             farm.region = normalize_region(reg_clean)
 
         can_edit_boundary = (not farm.is_locked) or bool(data.get("unlock_boundary"))
-        all_existing = _load_all_spatial_parcels(db)
+        all_existing = _load_all_spatial_parcels(db, exclude_farm_id=farm_id)
 
         if "boundary_geojson" in data or "boundary_coords" in data:
             pts = parse_polygon_points(data.get("boundary_geojson"), data.get("boundary_coords"))
