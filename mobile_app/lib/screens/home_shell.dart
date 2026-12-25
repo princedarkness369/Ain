@@ -1,5 +1,5 @@
 import 'dart:ui' as ui;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import '../core/theme.dart';
 import '../providers/app_provider.dart';
@@ -45,7 +45,6 @@ class _HomeShellState extends State<HomeShell> {
 
     return AmbientBlurBackground(
       pageOffset: _tabIndex.toDouble(),
-      enableFallingLeaves: true,
       child: Scaffold(
         backgroundColor: Colors.transparent,
         body: IndexedStack(index: _tabIndex, children: screens),

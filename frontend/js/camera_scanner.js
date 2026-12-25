@@ -33,6 +33,46 @@
     return words.slice(0, maxWords).join(' ') + '…';
   }
 
+  async function compressLeafImage(file, maxDim = 1024, quality = 0.85) {
+    if (!file || typeof document === 'undefined') return file;
+    // Skip tiny JPEGs already under 160 KB
+    if (file.type === 'image/jpeg' && file.size > 0 && file.size <= 160 * 1024) {
+      return file;
+    }
+    let objUrl = null;
+    try {
+      objUrl = URL.createObjectURL(file);
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = reject;
+        el.src = objUrl;
+      });
+      const w = img.naturalWidth || img.width || 0;
+      const h = img.naturalHeight || img.height || 0;
+      if (!w || !h) return file;
+      const scale = Math.max(w, h) > maxDim ? (maxDim / Math.max(w, h)) : 1;
+      const targetW = Math.max(1, Math.round(w * scale));
+      const targetH = Math.max(1, Math.round(h * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+      if (!blob || blob.size === 0) return file;
+      if (blob.size >= file.size && scale === 1) return file;
+      const baseName = (file.name || 'leaf').replace(/\.[^.]+$/, '');
+      return new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' });
+    } catch (_) {
+      return file;
+    } finally {
+      if (objUrl) {
+        try { URL.revokeObjectURL(objUrl); } catch (_) {}
+      }
+    }
+  }
+
   class CameraScanner {
     constructor(container, options = {}) {
       this.container = typeof container === 'string' ? document.getElementById(container) : container;
@@ -632,8 +672,11 @@
       captureBtn.innerHTML = `<span>${escHtml(this.isAr() ? 'جاري تحليل الورقة...' : this.t('analyzing_leaf', 'Analyzing leaf...'))}</span>`;
 
       try {
-        const width = videoEl.videoWidth || 640;
-        const height = videoEl.videoHeight || 480;
+        const rawW = videoEl.videoWidth || 640;
+        const rawH = videoEl.videoHeight || 480;
+        const scale = Math.max(rawW, rawH) > 1024 ? (1024 / Math.max(rawW, rawH)) : 1;
+        const width = Math.max(1, Math.round(rawW * scale));
+        const height = Math.max(1, Math.round(rawH * scale));
         canvasEl.width = width;
         canvasEl.height = height;
 
@@ -641,7 +684,7 @@
         ctx.drawImage(videoEl, 0, 0, width, height);
 
         const blob = await new Promise((resolve) => {
-          canvasEl.toBlob(resolve, 'image/jpeg', 0.92);
+          canvasEl.toBlob(resolve, 'image/jpeg', 0.85);
         });
 
         if (!blob) throw new Error('Could not create JPEG blob from video frame.');
@@ -671,9 +714,10 @@
       `;
 
       try {
+        const uploadFile = await compressLeafImage(file, 1024, 0.85);
         const ctx = this.getFarmContextPayload();
         const fd = new FormData();
-        fd.append('file', file);
+        fd.append('file', uploadFile);
         if (ctx.farm_id) fd.append('farm_id', String(ctx.farm_id));
         if (ctx.farm_name) fd.append('farm_name', String(ctx.farm_name));
         if (ctx.crop_type) fd.append('crop_type', String(ctx.crop_type));

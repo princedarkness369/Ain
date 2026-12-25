@@ -72,12 +72,13 @@ UI.boot('researcher',NAV,'res_title',s=>{
         throw new Error('Coordinates (lat, lon) are required for live satellite analysis.');
       }
       toast(' ' + t('analyzing_satellite', 'جارٍ تشغيل الاستشعار الفضائي لمنطقة الدراسة وتحليل الجفاف...'));
-      const res = await API.post(API.EP.satellite_analyze + '?role=researcher', {
+      const scanKey = `analyze:zone:${Number(lat).toFixed(4)},${Number(lon).toFixed(4)}:researcher`;
+      const res = await API.runSatelliteScan(scanKey, () => API.post(API.EP.satellite_analyze + '?role=researcher', {
         lat: Number(lat),
         lon: Number(lon),
         boundary_geojson: data.geojson || null,
         boundary_coords: coords
-      });
+      }, { timeout: 90000 }), { userInitiated: true });
       if (window.appMap && typeof window.appMap.fetchAndRenderPixelGrid === 'function') {
         window.appMap.fetchAndRenderPixelGrid(null, data.geojson || null, { lat: Number(lat), lon: Number(lon) });
       }
@@ -153,7 +154,7 @@ UI.boot('researcher',NAV,'res_title',s=>{
         const horizonDays=daysMap[hKey]||30;
         const stepsCount=Math.max(1,Math.min(72,Math.round(horizonDays/5)));
         UI.setBreadcrumb(t('nav_forecast')+' · '+v.region+' · '+horizonDays+(isAr?' يوم':'d'));
-        const r=await API.post(API.EP.forecast,{region:v.region,horizon:hKey,steps_ahead:stepsCount,horizon_days:horizonDays},{timeout:35000});
+        const r=await API.post(API.EP.forecast,{region:v.region,horizon:hKey,steps_ahead:stepsCount,horizon_days:horizonDays},{timeout:90000});
         const fcMeta=r.forecast||{};
         const pr=pick(r,'probabilities','class_probabilities')||{};
         const fcast=API.list(pick(r,'forecasts','steps','forecast')||[]);

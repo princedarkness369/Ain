@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'realistic_earth_globe.dart';
 
 /// Compatibility wrapper forwarding to [RealisticEarthGlobe].

@@ -31,6 +31,7 @@ import os
 import re
 import secrets
 import time
+import unicodedata
 from datetime import datetime, date, timedelta
 from typing import Any, Dict, List, Optional, Generator
 
@@ -337,16 +338,53 @@ class MlAudit(Base):
 # ==============================================================================
 EFFECTIVE_DATABASE_URL = normalize_database_url(DATABASE_URL)
 
+_CONNECT_ARGS: Dict[str, Any] = {"connect_timeout": 8}
+if EFFECTIVE_DATABASE_URL.startswith("postgresql"):
+    _CONNECT_ARGS.update({
+        "keepalives": 1,
+        "keepalives_idle": 30,
+        "keepalives_interval": 10,
+        "keepalives_count": 5,
+    })
+
 engine = create_engine(
     EFFECTIVE_DATABASE_URL,
     pool_size=DB_POOL_SIZE,
     max_overflow=DB_MAX_OVERFLOW,
     pool_timeout=DB_POOL_TIMEOUT,
     pool_pre_ping=True,
-    connect_args={"connect_timeout": 5},
+    pool_recycle=300,
+    connect_args=_CONNECT_ARGS,
     echo=False
 )
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+
+class DatabaseUnavailableError(RuntimeError):
+    """Raised when PostgreSQL cannot be reached even after pool reset and retry."""
+
+
+def _run_with_db_retry(op_fn, retries: int = 2, delay_sec: float = 0.4):
+    """Executes a DB callable, disposing stale Flycast sockets and retrying on OperationalError."""
+    from sqlalchemy.exc import InterfaceError
+
+    last_exc: Optional[Exception] = None
+    for attempt in range(retries + 1):
+        try:
+            return op_fn()
+        except (OperationalError, InterfaceError) as exc:
+            last_exc = exc
+            logger.warning(f"PostgreSQL transient connection error (attempt {attempt + 1}/{retries + 1}): {exc}")
+            try:
+                engine.dispose()
+            except Exception:
+                pass
+            if attempt < retries:
+                time.sleep(delay_sec * (attempt + 1))
+    raise DatabaseUnavailableError(
+        "تعذّر الاتصال بقاعدة البيانات حالياً؛ يرجى المحاولة مرة أخرى بعد لحظات. | "
+        "PostgreSQL database is temporarily unreachable; please try again shortly."
+    ) from last_exc
 
 
 def get_db() -> Generator[Session, None, None]:
@@ -987,7 +1025,7 @@ def create_user(data: Dict[str, Any]) -> Dict[str, Any]:
 
         user = SystemUser(
             user_id=user_id,
-            full_name=data["full_name"].strip(),
+            full_name=_normalize_utf8_text(data["full_name"]),
             phone_number=phone,
             email=email,
             role=role,
@@ -1016,39 +1054,75 @@ def create_user(data: Dict[str, Any]) -> Dict[str, Any]:
         db.close()
 
 
+def _normalize_utf8_text(value: Optional[str]) -> str:
+    """Normalizes UTF-8 text (NFC), trims edges, and collapses repeated whitespace."""
+    if not value:
+        return ""
+    s = unicodedata.normalize("NFC", str(value)).strip()
+    return re.sub(r"\s+", " ", s)
+
+
+def _normalize_arabic_loose(value: Optional[str]) -> str:
+    """Normalizes common Arabic orthography variants (Alef/Ta-Marbuta/Ya/diacritics) for tolerant login matching."""
+    s = _normalize_utf8_text(value).lower()
+    if not s:
+        return ""
+    s = re.sub(r"[\u0640\u064B-\u065F\u0670]", "", s)
+    s = s.replace("أ", "ا").replace("إ", "ا").replace("آ", "ا")
+    s = s.replace("ى", "ي").replace("ة", "ه")
+    return s
+
+
 def authenticate_user(identifier: str, password: str) -> Optional[Dict[str, Any]]:
-    """Authenticates user by phone number (07x or +9627x), email, or user_id against password_hash."""
-    db = SessionLocal()
-    try:
-        ident = identifier.strip()
-        norm_phone = normalize_phone_number(ident)
-
-        conds = [
-            SystemUser.full_name.ilike(ident),
-            SystemUser.email.ilike(ident),
-            SystemUser.user_id == ident,
-            SystemUser.phone_number == ident
-        ]
-        if norm_phone:
-            conds.append(SystemUser.phone_number == norm_phone)
-
-        user = db.query(SystemUser).filter(or_(*conds)).first()
-        if not user or not user.password_hash:
-            return None
-        if verify_password(password, user.password_hash):
-            return {
-                "user_id": user.user_id,
-                "full_name": user.full_name,
-                "phone_number": user.phone_number,
-                "email": user.email,
-                "role": user.role,
-                "assigned_region": user.assigned_region,
-                "company_name": user.company_name,
-                "profile_photo_b64": getattr(user, "profile_photo_b64", None),
-            }
+    """Authenticates user by phone number (07x or +9627x), email, full_name (UTF-8/Arabic), or user_id."""
+    if not identifier or not password:
         return None
-    finally:
-        db.close()
+
+    ident_nfc = _normalize_utf8_text(identifier)
+    ident_raw = unicodedata.normalize("NFC", str(identifier)).strip()
+    if not ident_nfc:
+        return None
+    norm_phone = normalize_phone_number(ident_nfc)
+
+    def _query_and_verify() -> Optional[Dict[str, Any]]:
+        db = SessionLocal()
+        try:
+            conds = [
+                func.lower(func.trim(SystemUser.full_name)) == ident_nfc.lower(),
+                func.lower(func.trim(SystemUser.full_name)) == ident_raw.lower(),
+                func.lower(func.trim(SystemUser.email)) == ident_nfc.lower(),
+                func.trim(SystemUser.user_id) == ident_nfc,
+                func.trim(SystemUser.phone_number) == ident_nfc,
+            ]
+            if norm_phone:
+                conds.append(func.trim(SystemUser.phone_number) == norm_phone)
+
+            candidates = db.query(SystemUser).filter(or_(*conds)).all()
+
+            # Fallback tolerant Arabic/whitespace matching when exact trimmed lookup finds no match
+            if not candidates and re.search(r"[\u0600-\u06FF]", ident_nfc):
+                target_loose = _normalize_arabic_loose(ident_nfc)
+                for row in db.query(SystemUser).all():
+                    if _normalize_arabic_loose(row.full_name) == target_loose:
+                        candidates.append(row)
+
+            for user in candidates:
+                if user and user.password_hash and verify_password(password, user.password_hash):
+                    return {
+                        "user_id": user.user_id,
+                        "full_name": user.full_name,
+                        "phone_number": user.phone_number,
+                        "email": user.email,
+                        "role": user.role,
+                        "assigned_region": user.assigned_region,
+                        "company_name": user.company_name,
+                        "profile_photo_b64": getattr(user, "profile_photo_b64", None),
+                    }
+            return None
+        finally:
+            db.close()
+
+    return _run_with_db_retry(_query_and_verify)
 
 
 def find_or_create_google_user(
@@ -1118,23 +1192,26 @@ def find_or_create_google_user(
 
 def get_user_by_id(user_id: str) -> Optional[Dict[str, Any]]:
     """Retrieves user profile by user_id."""
-    db = SessionLocal()
-    try:
-        u = db.query(SystemUser).filter(SystemUser.user_id == user_id).first()
-        if not u:
-            return None
-        return {
-            "user_id": u.user_id,
-            "full_name": u.full_name,
-            "phone_number": u.phone_number,
-            "email": u.email,
-            "role": u.role,
-            "assigned_region": u.assigned_region,
-            "company_name": u.company_name,
-            "profile_photo_b64": getattr(u, "profile_photo_b64", None),
-        }
-    finally:
-        db.close()
+    def _fetch() -> Optional[Dict[str, Any]]:
+        db = SessionLocal()
+        try:
+            u = db.query(SystemUser).filter(SystemUser.user_id == user_id).first()
+            if not u:
+                return None
+            return {
+                "user_id": u.user_id,
+                "full_name": u.full_name,
+                "phone_number": u.phone_number,
+                "email": u.email,
+                "role": u.role,
+                "assigned_region": u.assigned_region,
+                "company_name": u.company_name,
+                "profile_photo_b64": getattr(u, "profile_photo_b64", None),
+            }
+        finally:
+            db.close()
+
+    return _run_with_db_retry(_fetch)
 
 
 def update_user_profile(user_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
@@ -1439,21 +1516,27 @@ def _serialize_farm(f: FarmHistory) -> Dict[str, Any]:
     """Serializes a FarmHistory ORM row with parsed boundary_coords and interior area_m2."""
     coords = _extract_boundary_coords(f.boundary_geojson, None)
     area_m2 = round(float(f.area_dunums or 0.0) * 1000.0, 2) if f.area_dunums is not None else None
+    c_lat = f.center_lat
+    c_lon = f.center_lon
     if len(coords) >= 3:
         from geometry_utils import compute_polygon_centroid_and_area
-        _, _, exact_m2, exact_dunums = compute_polygon_centroid_and_area([(float(p[0]), float(p[1])) for p in coords])
+        poly_lat, poly_lon, exact_m2, _ = compute_polygon_centroid_and_area([(float(p[0]), float(p[1])) for p in coords])
         if exact_m2 is not None:
             area_m2 = exact_m2
+        if c_lat is None and poly_lat is not None:
+            c_lat = poly_lat
+        if c_lon is None and poly_lon is not None:
+            c_lon = poly_lon
     return {
         "farm_id": f.farm_id,
         "owner_id": f.owner_id,
         "farm_name": f.farm_name,
         "region": f.region,
         "basin_name": f.region,
-        "lat": f.center_lat,
-        "lon": f.center_lon,
-        "center_lat": f.center_lat,
-        "center_lon": f.center_lon,
+        "lat": c_lat,
+        "lon": c_lon,
+        "center_lat": c_lat,
+        "center_lon": c_lon,
         "area_dunums": f.area_dunums,
         "area_m2": area_m2,
         "crop_type": f.crop_type,
@@ -1472,24 +1555,34 @@ def list_farms(owner_id: Optional[str] = None, region: Optional[str] = None, use
     db = SessionLocal()
     try:
         q = db.query(FarmHistory)
-        lookup_key = owner_id or username
+        lookup_raw = owner_id or username
+        lookup_key = str(lookup_raw).strip() if lookup_raw is not None and str(lookup_raw).strip() else None
         if lookup_key:
-            resolved_id = lookup_key
+            resolved_ids = {lookup_key}
             user_match = (
                 db.query(SystemUser)
                 .filter(
                     or_(
-                        SystemUser.user_id == lookup_key,
-                        SystemUser.full_name.ilike(lookup_key),
-                        SystemUser.email.ilike(lookup_key),
-                        SystemUser.phone_number == lookup_key,
+                        func.lower(func.trim(SystemUser.user_id)) == lookup_key.lower(),
+                        func.lower(func.trim(SystemUser.full_name)) == lookup_key.lower(),
+                        func.lower(func.trim(SystemUser.email)) == lookup_key.lower(),
+                        func.trim(SystemUser.phone_number) == lookup_key,
                     )
                 )
                 .first()
             )
             if user_match:
-                resolved_id = user_match.user_id
-            q = q.filter(or_(FarmHistory.owner_id == resolved_id, FarmHistory.owner_id == lookup_key))
+                resolved_ids.add(str(user_match.user_id).strip())
+                for alias_val in (user_match.email, user_match.phone_number, user_match.full_name):
+                    if alias_val and str(alias_val).strip():
+                        resolved_ids.add(str(alias_val).strip())
+            lowered_ids = [rid.lower() for rid in resolved_ids]
+            q = q.filter(
+                or_(
+                    FarmHistory.owner_id.in_(list(resolved_ids)),
+                    func.lower(func.trim(FarmHistory.owner_id)).in_(lowered_ids),
+                )
+            )
         if region:
             q = q.filter(FarmHistory.region == normalize_region(region))
         farms = q.order_by(FarmHistory.created_at.asc()).all()
@@ -1543,6 +1636,7 @@ def _load_all_spatial_parcels(db: Session, exclude_farm_id: Optional[str] = None
     parcels: List[Dict[str, Any]] = []
     farm_query = db.query(
         FarmHistory.farm_id,
+        FarmHistory.owner_id,
         FarmHistory.farm_name,
         FarmHistory.boundary_geojson,
         FarmHistory.center_lat,
@@ -1554,6 +1648,7 @@ def _load_all_spatial_parcels(db: Session, exclude_farm_id: Optional[str] = None
     for f in farm_rows:
         parcels.append({
             "farm_id": f.farm_id,
+            "owner_id": f.owner_id,
             "farm_name": f.farm_name,
             "boundary_geojson": f.boundary_geojson,
             "center_lat": f.center_lat,
@@ -1563,6 +1658,7 @@ def _load_all_spatial_parcels(db: Session, exclude_farm_id: Optional[str] = None
         zone_query = (
             db.query(
                 MonitoringSchedule.schedule_id,
+                MonitoringSchedule.user_id,
                 MonitoringSchedule.zone_name,
                 MonitoringSchedule.boundary_geojson,
                 MonitoringSchedule.lat,
@@ -1576,6 +1672,7 @@ def _load_all_spatial_parcels(db: Session, exclude_farm_id: Optional[str] = None
         for z in zone_rows:
             parcels.append({
                 "farm_id": z.schedule_id,
+                "owner_id": z.user_id,
                 "farm_name": z.zone_name,
                 "boundary_geojson": z.boundary_geojson,
                 "center_lat": z.lat,
@@ -1592,6 +1689,7 @@ def check_spatial_overlap_against_db(
     lat: Optional[float] = None,
     lon: Optional[float] = None,
     exclude_farm_id: Optional[str] = None,
+    candidate_owner_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Verifies a candidate polygon or coordinate against Jordan bounds and all existing
@@ -1614,7 +1712,7 @@ def check_spatial_overlap_against_db(
             ordered = ensure_simple_polygon_order(pts)
             c_lat, c_lon, area_m2, area_dunums = compute_polygon_centroid_and_area(ordered)
             validate_jordan_coordinates(c_lat, c_lon, points=ordered)
-            check_polygon_overlap(ordered, all_existing, exclude_farm_id=exclude_farm_id)
+            check_polygon_overlap(ordered, all_existing, exclude_farm_id=exclude_farm_id, candidate_owner_id=candidate_owner_id)
             return {
                 "conflict": False,
                 "valid": True,
@@ -1625,7 +1723,7 @@ def check_spatial_overlap_against_db(
             }
         if lat is not None and lon is not None:
             validate_jordan_coordinates(float(lat), float(lon))
-            check_point_overlap(float(lat), float(lon), all_existing, exclude_farm_id=exclude_farm_id)
+            check_point_overlap(float(lat), float(lon), all_existing, exclude_farm_id=exclude_farm_id, candidate_owner_id=candidate_owner_id)
             return {"conflict": False, "valid": True, "center_lat": float(lat), "center_lon": float(lon)}
         return {"conflict": False, "valid": False}
     finally:
@@ -1685,13 +1783,6 @@ def create_farm(data: Dict[str, Any]) -> Dict[str, Any]:
 
         farm_id = data.get("farm_id") or f"FARM_{secrets.token_hex(4).upper()}"
 
-        # Mandatory Shapely anti-overlap check strictly BEFORE inserting the new farm into PostgreSQL
-        all_existing = _load_all_spatial_parcels(db, exclude_farm_id=farm_id)
-        if len(ordered_pts) >= 3:
-            check_polygon_overlap(ordered_pts, all_existing, exclude_farm_id=farm_id)
-        elif raw_lat is not None and raw_lon is not None:
-            check_point_overlap(lat, lon, all_existing, exclude_farm_id=farm_id)
-
         owner_id = data.get("owner_id")
         if not owner_id:
             raise ValueError("owner_id is required to register a farm.")
@@ -1699,16 +1790,23 @@ def create_farm(data: Dict[str, Any]) -> Dict[str, Any]:
             db.query(SystemUser)
             .filter(
                 or_(
-                    SystemUser.user_id == owner_id,
-                    SystemUser.full_name.ilike(owner_id),
-                    SystemUser.email.ilike(owner_id),
-                    SystemUser.phone_number == owner_id,
+                    func.lower(func.trim(SystemUser.user_id)) == str(owner_id).strip().lower(),
+                    func.lower(func.trim(SystemUser.full_name)) == str(owner_id).strip().lower(),
+                    func.lower(func.trim(SystemUser.email)) == str(owner_id).strip().lower(),
+                    func.trim(SystemUser.phone_number) == str(owner_id).strip(),
                 )
             )
             .first()
         )
         if owner:
             owner_id = owner.user_id
+
+        # Mandatory Shapely anti-overlap check strictly BEFORE inserting the new farm into PostgreSQL
+        all_existing = _load_all_spatial_parcels(db, exclude_farm_id=farm_id)
+        if len(ordered_pts) >= 3:
+            check_polygon_overlap(ordered_pts, all_existing, exclude_farm_id=farm_id, candidate_owner_id=owner_id)
+        elif raw_lat is not None and raw_lon is not None:
+            check_point_overlap(lat, lon, all_existing, exclude_farm_id=farm_id, candidate_owner_id=owner_id)
 
         raw_area = data.get("area_dunums")
         area_val = (

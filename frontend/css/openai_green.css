@@ -2270,65 +2270,31 @@ button:active, .primary:active, .ghost:active, .btn-back-universal:active, .map-
   color: var(--text-secondary);
 }
 
-/* Floating White & Emerald Map Info Cards + Toggle Button (Zero-Clipping RTL/LTR) */
-.je-map-cards-toggle {
-  position: absolute;
-  top: 10px;
-  inset-inline-start: 10px;
-  z-index: 600;
+/* Structured Map Geometry & Field Indicator Cards Placed BELOW Map Canvas */
+.je-map-below-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+  width: 100%;
   box-sizing: border-box;
-  max-width: calc(100% - 20px);
-  background: var(--bg-surface-frosted);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  color: var(--brand-telemetry);
-  border: 1px solid rgba(16, 163, 127, 0.45);
-  border-radius: 999px;
-  padding: 6px 14px;
-  font-size: 0.78rem;
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-  box-shadow: var(--shadow-subtle);
-  transition: background 0.15s ease, transform 0.15s ease;
+  clear: both;
 }
-.je-map-cards-toggle:hover {
-  background: var(--bg-surface);
-  transform: translateY(-1px);
-}
-.je-map-floating-cards {
-  position: absolute;
-  bottom: 12px;
-  inset-inline-start: 12px;
-  z-index: 500;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.je-map-below-card {
   box-sizing: border-box;
-  width: auto;
-  max-width: calc(100% - 76px);
-  max-height: 230px;
-  overflow-y: auto;
-  pointer-events: auto;
-}
-.je-map-floating-cards.cards-hidden {
-  display: none !important;
-}
-.je-map-float-card {
-  box-sizing: border-box;
-  max-width: 100%;
-  background: var(--bg-surface-frosted);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: var(--bg-surface-subtle);
   color: var(--text-primary);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-hairline);
   border-radius: 14px;
-  padding: 10px 14px;
-  box-shadow: var(--shadow-elevated);
-  font-size: 0.78rem;
-  line-height: 1.45;
+  padding: 12px 14px;
+  font-size: 0.80rem;
+  line-height: 1.5;
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+[data-theme="dark"] .je-map-below-card {
+  background: rgba(20, 43, 36, 0.72);
+  border-color: #2B584B;
 }
 .je-float-card-head {
   display: flex;
@@ -2336,10 +2302,10 @@ button:active, .primary:active, .ghost:active, .btn-back-universal:active, .map-
   justify-content: space-between;
   gap: 8px;
   border-bottom: 1px solid var(--border-hairline);
-  padding-bottom: 5px;
-  margin-bottom: 6px;
+  padding-bottom: 6px;
+  margin-bottom: 8px;
   color: var(--brand-telemetry);
-  font-size: 0.82rem;
+  font-size: 0.84rem;
 }
 .je-float-grid {
   display: flex;
@@ -2360,59 +2326,11 @@ button:active, .primary:active, .ghost:active, .btn-back-universal:active, .map-
   display: flex;
   flex-wrap: wrap;
   gap: 6px 10px;
-  margin-top: 6px;
-  padding-top: 5px;
+  margin-top: 8px;
+  padding-top: 6px;
   border-top: 1px solid rgba(16, 163, 127, 0.16);
-  font-size: 0.72rem;
+  font-size: 0.74rem;
   color: var(--text-primary);
-}
-
-/* Subtle Falling Botanical Leaf Silhouettes for Landing & Auth Pages */
-.je-botanical-leaves-layer {
-  position: fixed;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-  overflow: hidden;
-  z-index: 1;
-}
-.je-botanical-leaf {
-  position: absolute;
-  top: -48px;
-  color: #10A37F;
-  opacity: 0;
-  will-change: transform, opacity;
-  animation: je-leaf-fall var(--dur, 18s) linear var(--delay, 0s) infinite;
-}
-[data-theme="dark"] .je-botanical-leaf {
-  color: #6EE7B7;
-}
-@keyframes je-leaf-fall {
-  0% {
-    transform: translate3d(0, -10px, 0) rotate(0deg);
-    opacity: 0;
-  }
-  10% {
-    opacity: var(--op, 0.18);
-  }
-  50% {
-    transform: translate3d(var(--sway, 34px), 52vh, 0) rotate(145deg);
-    opacity: var(--op, 0.16);
-  }
-  90% {
-    opacity: var(--op, 0.14);
-  }
-  100% {
-    transform: translate3d(calc(var(--sway, 34px) * -0.6), 108vh, 0) rotate(295deg);
-    opacity: 0;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .je-botanical-leaf {
-    animation: none;
-    display: none;
-  }
 }
 
 /* Centered Boundary Confirmation Modal & Neighbor Labels */
@@ -4775,6 +4693,268 @@ table td {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .je-df-metrics {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ==============================================================================
+   5-DAY WEATHER & THERMAL OUTLOOK CARD + CLEAN MINIMALIST DASHBOARD HIERARCHY
+   ============================================================================== */
+.je-weather-5d-card {
+  background: var(--bg-surface);
+  border: 1.5px solid var(--border-structural);
+  border-radius: 16px;
+  padding: 16px;
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: var(--shadow-subtle);
+}
+.je-weather-tone-cold_frost {
+  border-color: rgba(29, 78, 216, 0.45);
+  background: linear-gradient(180deg, rgba(29, 78, 216, 0.05) 0%, var(--bg-surface) 100%);
+}
+.je-weather-tone-heat {
+  border-color: rgba(185, 28, 28, 0.45);
+  background: linear-gradient(180deg, rgba(185, 28, 28, 0.05) 0%, var(--bg-surface) 100%);
+}
+.je-weather-tone-rain {
+  border-color: rgba(14, 116, 144, 0.45);
+  background: linear-gradient(180deg, rgba(14, 116, 144, 0.05) 0%, var(--bg-surface) 100%);
+}
+.je-weather-tone-mild {
+  border-color: rgba(16, 163, 127, 0.36);
+}
+.je-w5-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.je-w5-head-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: var(--brand-tint);
+  color: var(--brand-emerald);
+}
+.je-weather-tone-cold_frost .je-w5-head-icon {
+  background: rgba(29, 78, 216, 0.12);
+  color: #1D4ED8;
+}
+.je-weather-tone-heat .je-w5-head-icon {
+  background: rgba(185, 28, 28, 0.12);
+  color: #B91C1C;
+}
+.je-w5-summary {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 600;
+  line-height: 1.55;
+  color: var(--text-primary);
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-hairline);
+}
+.je-w5-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+.je-w5-day {
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: 12px;
+  padding: 10px 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 4px;
+}
+.je-w5-day-cold_frost {
+  border-color: rgba(29, 78, 216, 0.35);
+  background: rgba(29, 78, 216, 0.06);
+}
+.je-w5-day-heat {
+  border-color: rgba(185, 28, 28, 0.35);
+  background: rgba(185, 28, 28, 0.06);
+}
+.je-w5-day-rain {
+  border-color: rgba(14, 116, 144, 0.35);
+  background: rgba(14, 116, 144, 0.06);
+}
+.je-w5-day-name {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.je-w5-day-date {
+  font-size: 0.70rem;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+.je-w5-day-icon {
+  display: inline-flex;
+  margin: 2px 0;
+  color: var(--brand-emerald);
+}
+.je-w5-icon-cold_frost { color: #1D4ED8; }
+.je-w5-icon-heat { color: #B91C1C; }
+.je-w5-icon-rain { color: #0E7490; }
+.je-w5-day-cond {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  line-height: 1.3;
+}
+.je-w5-day-temps {
+  font-size: 0.86rem;
+  font-weight: 800;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.je-w5-day-rain {
+  font-size: 0.70rem;
+  font-weight: 700;
+  color: #0E7490;
+}
+@media (max-width: 720px) {
+  .je-w5-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .je-w5-day:last-child {
+    grid-column: 1 / -1;
+  }
+}
+
+/* Balanced Minimalist Spacing for Proactive Banner & Farm Overview */
+.je-proactive-banner,
+.drought-verdict-card {
+  margin-bottom: 14px;
+}
+.je-farm-overview-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 18px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-hairline);
+  font-size: 0.86rem;
+}
+
+/* ==============================================================================
+   FARMER TOP HIERARCHY: 5-DAY FORECAST + UNIFIED 10-TILE KPI ROW + COMPACT AI CARD
+   ============================================================================== */
+.je-farmer-layout .je-farmer-top-verdict {
+  grid-column: 1 / -1;
+  width: 100%;
+  min-width: 0;
+  margin-bottom: 4px !important;
+}
+.je-farmer-layout .workspace-primary {
+  overflow-y: visible;
+}
+.je-unified-kpi-panel {
+  border-radius: 16px;
+  padding: 14px;
+  gap: 12px;
+}
+.je-unified-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+  align-items: stretch;
+}
+.je-drought-kpi-card {
+  justify-content: space-between;
+}
+.je-drought-kpi-head {
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.je-drought-kpi-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.je-drought-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.06);
+  border: 1px solid var(--border-hairline);
+  flex-shrink: 0;
+}
+[data-theme="dark"] .je-drought-seg {
+  background: rgba(255, 255, 255, 0.07);
+}
+.je-drought-seg-btn {
+  min-height: 22px;
+  height: auto;
+  padding: 2px 8px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.2;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.je-drought-seg-btn:hover {
+  color: var(--text-primary);
+  background: rgba(16, 163, 127, 0.12);
+  transform: none;
+}
+.je-drought-seg-btn.active {
+  background: var(--brand-emerald);
+  color: #FFFFFF;
+  box-shadow: 0 1px 4px rgba(16, 163, 127, 0.28);
+}
+.je-drought-kpi-val {
+  font-size: 1.3rem;
+  font-weight: 800;
+  line-height: 1.25;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  word-break: break-word;
+}
+.je-drought-kpi-sub {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+
+@media (max-width: 1200px) {
+  .je-unified-kpi-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 720px) {
+  .je-unified-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .je-drought-kpi-card {
+    grid-column: 1 / -1;
+  }
+}
+@media (max-width: 420px) {
+  .je-unified-kpi-grid {
     grid-template-columns: 1fr;
   }
 }

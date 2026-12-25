@@ -65,7 +65,15 @@ async def _satellite_scheduler_loop():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup hook
+    # Startup hook: bound CPU threads & verify singleton models loaded once
+    try:
+        import torch
+        torch_threads = int(os.getenv("TORCH_NUM_THREADS", "2"))
+        torch.set_num_threads(max(1, torch_threads))
+    except Exception:
+        pass
+
+    leaf_disease_service.ensure_loaded()
     logger.info("Initializing Jordan's Eye Web Platform Engine (عين الأردن)...")
     logger.info(
         "Active Drought Model: %s | version=%s | architecture=%s",
@@ -157,10 +165,11 @@ async def global_exception_handler(request: Request, exc: Exception):
     return JSONResponse(status_code=500, content={"detail": "Internal server error."})
 
 
-# Configure CORS specifically for Web Frontend
+# Configure CORS for Web Frontend and local Flutter web dev ports
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

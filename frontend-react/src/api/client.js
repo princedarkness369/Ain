@@ -1,11 +1,11 @@
 import axios from 'axios';
 
 export const API_BASE_URL =
-  (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000').replace(/\/+$/, '');
+  (import.meta.env.VITE_API_BASE_URL || 'https://jordans-eye.fly.dev').replace(/\/+$/, '');
 
 const api = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 35000,
+  timeout: 90000,
   headers: {
     Accept: 'application/json',
   },
@@ -88,7 +88,7 @@ export const JordanEyeApi = {
     if (farmId) formData.append('farm_id', farmId);
     const { data } = await api.post('/api/disease/diagnose', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
-      timeout: 45000,
+      timeout: 120000,
     });
     return data;
   },

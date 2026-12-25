@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/user_model.dart';
 import '../models/farm_model.dart';
@@ -14,11 +13,12 @@ class StorageService {
   static const String _kActiveFarmId = 'je_active_farm_id';
   static const String _kTelemetryPrefix = 'je_cached_telemetry_';
 
-  static String get defaultServerUrl {
-    const envUrl = String.fromEnvironment('API_BASE_URL', defaultValue: '');
-    if (envUrl.isNotEmpty) return envUrl;
-    return kIsWeb ? 'http://127.0.0.1:8000' : 'http://10.0.2.2:8000';
-  }
+  static const String defaultApiBaseUrl = String.fromEnvironment(
+    'API_BASE_URL',
+    defaultValue: 'https://jordans-eye.fly.dev',
+  );
+
+  static String get defaultServerUrl => defaultApiBaseUrl;
 
   Future<String> getServerUrl() async {
     final prefs = await SharedPreferences.getInstance();

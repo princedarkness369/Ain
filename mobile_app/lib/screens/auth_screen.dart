@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import '../core/theme.dart';
 import '../providers/app_provider.dart';
@@ -59,7 +59,6 @@ class _AuthScreenState extends State<AuthScreen> {
 
     return AmbientBlurBackground(
       pageOffset: _isRegister ? 1.0 : 0.0,
-      enableFallingLeaves: true,
       child: Scaffold(
         backgroundColor: Colors.transparent,
         body: SafeArea(

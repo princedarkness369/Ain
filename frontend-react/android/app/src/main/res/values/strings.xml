@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Jordan\'s Eye</string>
+    <string name="title_activity_main">Jordan\'s Eye</string>
+    <string name="package_name">jo.uj.jordaneye</string>
+    <string name="custom_url_scheme">jo.uj.jordaneye</string>
+</resources>

@@ -60,6 +60,14 @@ class LocalBgeM3EmbeddingFunction:
         self._init_model()
 
     def _init_model(self):
+        enable_neural = os.getenv("JE_ENABLE_NEURAL_EMBEDDINGS", "0").strip().lower() in ("1", "true", "yes")
+        if not enable_neural:
+            logger.info(
+                f"Neural embedding model ({self.model_name}) disabled via JE_ENABLE_NEURAL_EMBEDDINGS=0 "
+                "(preventing ~2.3 GB RAM OOM on 2 GB containers); using fast deterministic 1024d embedding."
+            )
+            self._st_model = None
+            return
         try:
             st_mod = importlib.import_module("sentence_transformers")
             SentenceTransformer = getattr(st_mod, "SentenceTransformer")

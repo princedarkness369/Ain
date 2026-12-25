@@ -3,7 +3,13 @@ FROM python:3.10-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONPATH=/app:/app/backend \
-    PORT=8080
+    PORT=8080 \
+    OMP_NUM_THREADS=1 \
+    MKL_NUM_THREADS=1 \
+    OPENBLAS_NUM_THREADS=1 \
+    TORCH_NUM_THREADS=2 \
+    TOKENIZERS_PARALLELISM=false \
+    JE_ENABLE_NEURAL_EMBEDDINGS=0
 
 WORKDIR /app
 
@@ -31,6 +37,7 @@ COPY frontend-react/dist/ ./frontend-react/dist/
 
 EXPOSE 8080
 
-CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8080"]
+# Single Uvicorn worker prevents duplicating PyTorch/Keras + GBDT models in 2 GB RAM
+CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8080", "--workers", "1", "--timeout-keep-alive", "75"]
 
 

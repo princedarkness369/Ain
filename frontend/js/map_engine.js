@@ -341,6 +341,9 @@
       this.timelineBarEl = null;
       this.activeHorizonKey = null;
       this.lastGridContext = null;
+      this._hasFocusedView = false;
+      this._activeFarmBounds = null;
+      this._activePointLatLon = null;
       this.sentinelOverlayLayer = null;
       this.sentinelControlEl = null;
       this.sentinelState = {
@@ -503,7 +506,13 @@
           this.map.invalidateSize({ animate: false });
           if (!didInitialPaint) {
             didInitialPaint = true;
-            this.map.setView(this.map.getCenter(), this.map.getZoom(), { animate: false });
+            if (this._activeFarmBounds) {
+              this.map.fitBounds(this._activeFarmBounds, { padding: [48, 48], maxZoom: 17, animate: false });
+            } else if (this._activePointLatLon) {
+              this.map.setView(this._activePointLatLon, 16, { animate: false });
+            } else if (!this._hasFocusedView) {
+              this.map.setView(this.map.getCenter(), this.map.getZoom(), { animate: false });
+            }
           }
         }
       };
@@ -702,14 +711,19 @@
 
         if (analyzeBtn) {
           analyzeBtn.onclick = async () => {
+            if (analyzeBtn.disabled) return;
             analyzeBtn.disabled = true;
             try {
               if (window.API && window.API.post) {
-                const res = await window.API.post(window.API.EP.satellite_analyze, {
+                const scanKey = `analyze:${this.activeFarmId || 'point'}:${Number(lat).toFixed(4)},${Number(lon).toFixed(4)}`;
+                const runner = () => window.API.post(window.API.EP.satellite_analyze, {
                   lat: Number(lat),
                   lon: Number(lon),
                   farm_id: this.activeFarmId || null
-                });
+                }, { timeout: 90000 });
+                const res = window.API.runSatelliteScan
+                  ? await window.API.runSatelliteScan(scanKey, runner, { userInitiated: true })
+                  : await runner();
                 if (window.UI && window.UI.renderDroughtVerdict) {
                   window.UI.renderDroughtVerdict(res);
                 }
@@ -960,22 +974,19 @@
     }
 
     /**
-     * Mounts high-contrast White & Emerald floating info cards directly ON TOP of #satellite-map
-     * with a crisp top-corner Show/Hide toggle button (z-index 600).
+     * Mounts structured summary cards (Cadastral Geometry, Field Indicators, and
+     * Field Interpretation) BELOW the map container so the polygon and boundaries
+     * stay 100% unobstructed on the map canvas.
      */
     mountFloatingInfoCards() {
       const mapContainer = document.getElementById(this.containerId);
       if (!mapContainer) return;
 
-      let toggleBtn = document.getElementById('btn-toggle-map-cards');
-      if (!toggleBtn) {
-        toggleBtn = document.createElement('button');
-        toggleBtn.type = 'button';
-        toggleBtn.id = 'btn-toggle-map-cards';
-        toggleBtn.className = 'je-map-cards-toggle';
-        toggleBtn.textContent = this.t('hide_map_cards', 'إخفاء البطاقات');
-        mapContainer.appendChild(toggleBtn);
-      }
+      // Remove any legacy floating overlay elements from inside the map canvas
+      const oldToggle = document.getElementById('btn-toggle-map-cards');
+      if (oldToggle) oldToggle.remove();
+      const oldFloat = document.getElementById('je-map-floating-cards');
+      if (oldFloat) oldFloat.remove();
 
       const activeRole = getActiveUserRole();
       const isAr = !window.I18N || window.I18N.lang === 'ar';
@@ -998,15 +1009,16 @@
             <div><span class="je-float-lbl">${this.t('temperature', 'الحرارة')}:</span> <span class="je-float-val" id="float-tele-temp" dir="ltr">—</span></div>
           `);
 
-      let cardsWrap = document.getElementById('je-map-floating-cards');
+      let cardsWrap = document.getElementById('je-map-below-cards');
       if (!cardsWrap) {
-        cardsWrap = document.createElement('div');
-        cardsWrap.id = 'je-map-floating-cards';
-        cardsWrap.className = 'je-map-floating-cards';
+        cardsWrap = document.createElement('section');
+        cardsWrap.id = 'je-map-below-cards';
+        cardsWrap.className = 'je-map-below-cards';
+        cardsWrap.setAttribute('aria-label', isAr ? 'تفاصيل المزرعة ومؤشرات الحقل' : 'Farm Geometry & Field Indicators');
         cardsWrap.innerHTML = `
-          <div class="je-map-float-card" id="je-float-cadastral-card">
+          <div class="je-map-below-card" id="je-float-cadastral-card">
             <div class="je-float-card-head">
-              <strong>${this.t('geometry_hud', 'الحدود والمساحة')}</strong>
+              <strong>${this.t('geometry_hud', 'بيانات المساحة والزوايا الفورية')}</strong>
               <span class="mono-badge emerald">${CURRENT_YEAR}</span>
             </div>
             <div class="je-float-grid">
@@ -1015,9 +1027,9 @@
               <div><span class="je-float-lbl">${this.t('corners_count', 'الزوايا')}:</span> <span class="je-float-val" id="float-hud-corners">0</span></div>
             </div>
           </div>
-          <div class="je-map-float-card" id="je-float-telemetry-card">
+          <div class="je-map-below-card" id="je-float-telemetry-card">
             <div class="je-float-card-head">
-              <strong>${isAr ? 'حالة الحقل (مربعات 10م × 10م)' : 'Field Grid (10m × 10m Squares)'}</strong>
+              <strong>${isAr ? 'مؤشرات الحقل (10م × 10م)' : 'Field Indicators (10m × 10m)'}</strong>
             </div>
             <div class="je-float-grid">
               ${telemetryCardBody}
@@ -1029,22 +1041,10 @@
             </div>
           </div>
         `;
-        mapContainer.appendChild(cardsWrap);
+        const interpCard = document.getElementById(this.containerId + '-field-interpretation');
+        const anchor = interpCard || this.bottomStripEl || mapContainer;
+        anchor.insertAdjacentElement('afterend', cardsWrap);
       }
-
-      if (window.L && L.DomEvent) {
-        L.DomEvent.disableClickPropagation(toggleBtn);
-        L.DomEvent.disableClickPropagation(cardsWrap);
-        L.DomEvent.disableScrollPropagation(cardsWrap);
-      }
-
-      toggleBtn.onclick = (e) => {
-        if (e) e.stopPropagation();
-        const hidden = cardsWrap.classList.toggle('cards-hidden');
-        toggleBtn.textContent = hidden
-          ? this.t('show_map_cards', 'إظهار البطاقات')
-          : this.t('hide_map_cards', 'إخفاء البطاقات');
-      };
     }
 
     t(key, fallback) {
@@ -1157,14 +1157,17 @@
     }
 
     async verifyPolygonNoOverlap(candidateCoords, excludeFarmId = null) {
-      const localRes = this.checkClientOverlap(candidateCoords, excludeFarmId);
+      const effectiveExcludeId = excludeFarmId || this.activeFarmId || null;
+      const localRes = this.checkClientOverlap(candidateCoords, effectiveExcludeId);
       if (localRes.conflict) return localRes;
 
       if (window.API && window.API.post && window.API.EP && window.API.EP.farms_check_overlap) {
         try {
+          const sess = (window.Auth && window.Auth.get) ? window.Auth.get() : null;
           await window.API.post(window.API.EP.farms_check_overlap, {
             boundary_coords: candidateCoords,
-            exclude_farm_id: excludeFarmId || null
+            exclude_farm_id: effectiveExcludeId,
+            owner_id: (sess && sess.user_id) ? sess.user_id : null
           });
         } catch (err) {
           const data = (err && err.data) || {};
@@ -1173,6 +1176,7 @@
             conflict: true,
             conflicting_farm_id: data.conflicting_farm_id || null,
             conflicting_farm_name: farmName,
+            is_own_farm: Boolean(data.is_own_farm),
             reason: data.reason || 'backend_polygon_overlap',
             detail: (err && err.detail) || this.buildOverlapMessage(farmName)
           };
@@ -1549,10 +1553,36 @@
       const card = document.getElementById(this.containerId + '-field-interpretation');
       if (!card) return;
       const isAr = !window.I18N || window.I18N.lang === 'ar';
+      if (gridResponse && gridResponse.status === 'unavailable') {
+        const reasonTxt = String(gridResponse.reason || gridResponse.detail || (isAr
+          ? 'بيانات القمر الصناعي Sentinel-2 غير متوفرة حالياً لهذه القطعة.'
+          : 'Live Sentinel-2 10m grid telemetry is currently unavailable for this parcel.'));
+        card.innerHTML = `
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
+            <strong style="font-size:0.9rem;color:#B45309;">${isAr ? 'شبكة 10م × 10م غير متوفرة حالياً' : '10m × 10m Grid Unavailable'}</strong>
+            <button type="button" class="ghost" id="je-grid-retry-btn" style="padding:4px 10px;min-height:30px;font-size:0.78rem;">${isAr ? 'إعادة المحاولة' : 'Retry'}</button>
+          </div>
+          <p style="margin:0;font-size:0.82rem;line-height:1.5;color:var(--text-secondary);"></p>
+        `;
+        const pEl = card.querySelector('p');
+        if (pEl) pEl.textContent = reasonTxt;
+        const retryBtn = card.querySelector('#je-grid-retry-btn');
+        if (retryBtn && this.lastGridContext) {
+          retryBtn.onclick = () => this.fetchAndRenderPixelGrid(
+            this.lastGridContext.farmId,
+            this.lastGridContext.boundaryGeojson,
+            this.lastGridContext.coords,
+            this.activeHorizonKey
+          );
+        }
+        return;
+      }
+
       const summary = (gridResponse && gridResponse.vigor_summary) || counts || null;
       const hPct = summary ? Number(summary.healthy_pct || 0) : null;
       const mPct = summary ? Number(summary.moderate_pct || 0) : null;
       const sPct = summary ? Number(summary.severe_pct || 0) : null;
+      const captureDate = (gridResponse && gridResponse.capture_date) || null;
       const interpTxt = gridResponse
         ? (isAr ? gridResponse.field_interpretation_ar : gridResponse.field_interpretation_en)
         : (isAr
@@ -1566,7 +1596,10 @@
       card.innerHTML = `
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
           <strong style="font-size:0.9rem;color:var(--brand-emerald);">${isAr ? 'شرح حالة الحقل وخطة الري بلغة مبسطة' : 'Plain-Language Field Vigor & Irrigation Guide'}</strong>
-          ${summary ? `<span class="mono-badge emerald" dir="ltr">${isAr ? `${cellCountBadge} مربع` : `${cellCountBadge} squares`}</span>` : ''}
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            ${captureDate ? `<span class="mono-badge" dir="ltr">${isAr ? 'رصد Sentinel-2: ' : 'S2 Pass: '}${String(captureDate)}</span>` : ''}
+            ${summary ? `<span class="mono-badge emerald" dir="ltr">${isAr ? `${cellCountBadge} مربع` : `${cellCountBadge} squares`}</span>` : ''}
+          </div>
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:8px;font-size:0.82rem;">
           <span style="display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;background:rgba(16,163,127,0.12);border:1px solid rgba(16,163,127,0.35);">
@@ -1686,9 +1719,20 @@
           ];
         }
 
-        const rawHex = String(p.color_hex || p.drought_color || '#10A37F').trim().toUpperCase();
-        const cellColor = (rawHex === '#DC2626' || rawHex === '#F59E0B' || rawHex === '#10A37F') ? rawHex : '#10A37F';
-        const tier = p.status_key || p.vigor_tier || (cellColor === '#DC2626' ? 'severe' : (cellColor === '#F59E0B' ? 'moderate' : 'healthy'));
+        const rawTier = String(p.status_key || p.vigor_tier || '').toLowerCase();
+        const rawHex = String(p.color_hex || p.drought_color || '').trim().toUpperCase();
+        let tier = rawTier;
+        let cellColor = '#10A37F';
+        if (rawTier === 'severe' || rawHex === '#DC2626' || rawHex === '#B91C1C') {
+          tier = 'severe';
+          cellColor = '#DC2626';
+        } else if (rawTier === 'moderate' || rawHex === '#F59E0B' || rawHex === '#B45309') {
+          tier = 'moderate';
+          cellColor = '#F59E0B';
+        } else {
+          tier = 'healthy';
+          cellColor = '#10A37F';
+        }
         if (tier === 'healthy') healthyCnt++;
         else if (tier === 'moderate') moderateCnt++;
         else severeCnt++;
@@ -1696,9 +1740,9 @@
         const rect = L.rectangle(sqBounds, {
           renderer: this.pixelGridRenderer,
           color: cellColor,
-          weight: 0.6,
+          weight: 0.7,
           fillColor: cellColor,
-          fillOpacity: 0.48
+          fillOpacity: 0.54
         });
 
         rect.bindPopup(() => {
@@ -1806,15 +1850,100 @@
         if (chosenHorizon) {
           payload.horizon_key = chosenHorizon;
         }
-        const res = await API.post('/api/satellite/pixel-grid?role=' + encodeURIComponent(activeRole), payload);
+        const res = await API.post('/api/satellite/pixel-grid?role=' + encodeURIComponent(activeRole), payload, { timeout: 90000 });
+        if (res && res.status === 'unavailable') {
+          if (this.pixelGridGroup) this.pixelGridGroup.clearLayers();
+          this.renderFieldInterpretationCard(res);
+          return;
+        }
         if (res && res.horizon_key) {
           this.activeHorizonKey = res.horizon_key;
         }
         if (res && res.pixels) {
           this.renderPixelGrid(res.pixels, res);
+        } else {
+          this.renderFieldInterpretationCard({ status: 'unavailable' });
         }
       } catch (e) {
         console.warn('Could not load 10m pixel grid:', e);
+        if (this.pixelGridGroup) this.pixelGridGroup.clearLayers();
+        const reason = (e && e.data && (e.data.reason || e.data.detail)) || (e && (e.detail || e.message)) || null;
+        this.renderFieldInterpretationCard({ status: 'unavailable', reason });
+      }
+    }
+
+    _parseCoordsInput(coordsOrGeojson) {
+      if (!coordsOrGeojson) return [];
+      if (Array.isArray(coordsOrGeojson)) {
+        return coordsOrGeojson
+          .filter(pt => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1])))
+          .map(pt => [Number(pt[0]), Number(pt[1])]);
+      }
+      let parsed = coordsOrGeojson;
+      if (typeof coordsOrGeojson === 'string') {
+        try {
+          parsed = JSON.parse(coordsOrGeojson);
+        } catch (e) {
+          console.warn('Could not parse GeoJSON boundary:', e);
+          return [];
+        }
+      }
+      if (parsed && typeof parsed === 'object') {
+        if (parsed.type === 'FeatureCollection' && Array.isArray(parsed.features) && parsed.features.length) {
+          parsed = parsed.features[0] && parsed.features[0].geometry;
+        } else if (parsed.type === 'Feature' && parsed.geometry) {
+          parsed = parsed.geometry;
+        }
+        if (parsed && parsed.type === 'Polygon' && Array.isArray(parsed.coordinates) && Array.isArray(parsed.coordinates[0])) {
+          const pts = parsed.coordinates[0]
+            .filter(pt => Array.isArray(pt) && pt.length >= 2)
+            .map(pt => [Number(pt[1]), Number(pt[0])]);
+          if (pts.length > 3 && Math.abs(pts[0][0] - pts[pts.length - 1][0]) < 1e-9 && Math.abs(pts[0][1] - pts[pts.length - 1][1]) < 1e-9) {
+            pts.pop();
+          }
+          return pts;
+        }
+        if (parsed && parsed.type === 'MultiPolygon' && Array.isArray(parsed.coordinates) && parsed.coordinates[0] && parsed.coordinates[0][0]) {
+          const pts = parsed.coordinates[0][0]
+            .filter(pt => Array.isArray(pt) && pt.length >= 2)
+            .map(pt => [Number(pt[1]), Number(pt[0])]);
+          if (pts.length > 3 && Math.abs(pts[0][0] - pts[pts.length - 1][0]) < 1e-9 && Math.abs(pts[0][1] - pts[pts.length - 1][1]) < 1e-9) {
+            pts.pop();
+          }
+          return pts;
+        }
+      }
+      return [];
+    }
+
+    fitActiveFarmBounds(skipIfDrawing = true) {
+      if (!this.map) return;
+      if (skipIfDrawing && this.isDrawing && !this.isLocked) return;
+      const container = this.containerEl || document.getElementById(this.containerId);
+      const applyFit = () => {
+        if (!this.map) return;
+        if (container && (container.offsetWidth <= 0 || container.offsetHeight <= 0)) return;
+        this.map.invalidateSize({ animate: false });
+        if (this._activeFarmBounds) {
+          this.map.fitBounds(this._activeFarmBounds, { padding: [48, 48], maxZoom: 17, animate: true });
+        } else if (this._activePointLatLon) {
+          this.map.flyTo(this._activePointLatLon, 16, { duration: 0.9 });
+        }
+      };
+      this._hasFocusedView = true;
+      applyFit();
+      setTimeout(applyFit, 180);
+    }
+
+    setActivePointFocus(lat, lon) {
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+      this._activePointLatLon = [Number(lat), Number(lon)];
+      this._activeFarmBounds = null;
+      this._hasFocusedView = true;
+      this.setSentinelLocation(Number(lat), Number(lon));
+      if (this.map) {
+        this.map.invalidateSize({ animate: false });
+        this.map.flyTo([Number(lat), Number(lon)], 16, { duration: 1.0 });
       }
     }
 
@@ -1827,31 +1956,19 @@
       this.isLocked = Boolean(isLocked);
       this.activeFarmId = farmId;
       this.boundaryVerified = true;
-      let coords = [];
-      if (typeof coordsOrGeojson === 'string') {
-        try {
-          const parsed = JSON.parse(coordsOrGeojson);
-          if (parsed.type === 'Polygon' && parsed.coordinates && parsed.coordinates[0]) {
-            coords = parsed.coordinates[0].map(pt => [pt[1], pt[0]]);
-            if (coords.length > 3 && coords[0][0] === coords[coords.length-1][0] && coords[0][1] === coords[coords.length-1][1]) {
-              coords.pop();
-            }
-          }
-        } catch (e) {
-          console.warn('Could not parse GeoJSON boundary:', e);
-        }
-      } else if (Array.isArray(coordsOrGeojson)) {
-        coords = coordsOrGeojson;
-      }
+      const coords = this._parseCoordsInput(coordsOrGeojson);
 
       if (coords && coords.length >= 3) {
         const ordered = orderVerticesCounterClockwise(coords);
         ordered.forEach(pt => this.addCorner(pt[0], pt[1]));
         const centroid = computeCentroid(ordered);
+        this._activePointLatLon = centroid;
         if (this.drawnPolygon && this.map) {
-          this.map.fitBounds(this.drawnPolygon.getBounds(), { padding: [44, 44], maxZoom: 17, animate: true });
-        } else {
-          this.map.flyTo(centroid, 16, { duration: 1.2 });
+          this._activeFarmBounds = this.drawnPolygon.getBounds();
+          this.fitActiveFarmBounds(false);
+        } else if (this.map) {
+          this._activeFarmBounds = L.latLngBounds(ordered);
+          this.fitActiveFarmBounds(false);
         }
         // Automatically fetch and render 10m x 10m drought pixel grid
         const geoArg = typeof coordsOrGeojson === 'string'
@@ -1876,6 +1993,7 @@
       this.cornerMarkers.forEach(m => this.map.removeLayer(m));
       this.cornerMarkers = [];
       this.activeCorners = [];
+      this._activeFarmBounds = null;
       this.boundaryVerified = false;
       this.updateHUD();
       document.dispatchEvent(new CustomEvent('je:polygon-cleared', { detail: {} }));
@@ -1896,22 +2014,18 @@
       farms.forEach(farm => {
         const lat = parseFloat(farm.center_lat || farm.lat);
         const lon = parseFloat(farm.center_lon || farm.lon);
-        if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+        const coords = (Array.isArray(farm.boundary_coords) && farm.boundary_coords.length >= 3)
+          ? farm.boundary_coords
+          : this._parseCoordsInput(farm.boundary_geojson);
+        if ((!Number.isFinite(lat) || !Number.isFinite(lon)) && coords.length < 3) return;
 
-        bounds.push([lat, lon]);
-
-        let farmLayer = null;
-        let coords = [];
-
-        if (farm.boundary_geojson) {
-          try {
-            const geo = JSON.parse(farm.boundary_geojson);
-            if (geo.coordinates && geo.coordinates[0]) {
-              coords = geo.coordinates[0].map(pt => [pt[1], pt[0]]);
-            }
-          } catch (_) {}
+        if (coords.length >= 3) {
+          coords.forEach(pt => bounds.push([pt[0], pt[1]]));
+        } else {
+          bounds.push([lat, lon]);
         }
 
+        let farmLayer = null;
         const isSelected = String(farm.farm_id) === String(selectedFarmId);
 
         if (coords.length >= 3) {
@@ -1956,7 +2070,8 @@
       });
 
       if (bounds.length > 0 && !selectedFarmId) {
-        this.map.fitBounds(bounds, { padding: [40, 40], maxZoom: 16 });
+        this._activeFarmBounds = L.latLngBounds(bounds);
+        this.fitActiveFarmBounds(true);
       }
     }
 
@@ -2002,6 +2117,7 @@
     }
 
     flyTo(latlng, zoom = 15, options = {}) {
+      this._hasFocusedView = true;
       if (this.map) {
         this.map.flyTo(latlng, zoom, Object.assign({ duration: 1.2 }, options));
       }
@@ -2091,6 +2207,8 @@
       if (toggleBtn) toggleBtn.remove();
       const cardsWrap = document.getElementById('je-map-floating-cards');
       if (cardsWrap) cardsWrap.remove();
+      const belowCards = document.getElementById('je-map-below-cards');
+      if (belowCards) belowCards.remove();
       const modal = document.getElementById('je-boundary-confirm-modal');
       if (modal) modal.remove();
 
@@ -2262,7 +2380,7 @@
       if (!['basemap', 'rgb', 'ndvi'].includes(m)) return;
 
       if (this.sentinelState.abortCtrl) {
-        try { this.sentinelState.abortCtrl.abort(); } catch (_) {}
+        try { this.sentinelState.abortCtrl.abort('Sentinel-2 layer mode switched by user'); } catch (_) {}
         this.sentinelState.abortCtrl = null;
       }
 
@@ -2319,7 +2437,7 @@
       }
 
       if (this.sentinelState.abortCtrl) {
-        try { this.sentinelState.abortCtrl.abort(); } catch (_) {}
+        try { this.sentinelState.abortCtrl.abort('Superseded by newer Sentinel-2 layer request'); } catch (_) {}
       }
       const ac = new AbortController();
       this.sentinelState.abortCtrl = ac;
@@ -2330,7 +2448,7 @@
       this.renderSentinelLayerControl();
 
       const lbl = this._getSentinelLabels();
-      const timeoutId = setTimeout(() => ac.abort(), 22000);
+      const timeoutId = setTimeout(() => ac.abort('Sentinel-2 imagery request timed out after 90s'), 90000);
 
       try {
         const apiBase = (window.API && window.API.CONFIG && window.API.CONFIG.apiBase) ? window.API.CONFIG.apiBase : '';
@@ -2403,23 +2521,16 @@
         this.sentinelState.errorMsg = null;
         this.renderSentinelLayerControl();
       } catch (err) {
-        if (err && err.name === 'AbortError') {
-          if (reqSeq === this.sentinelState.seq) {
-            this.sentinelState.loading = false;
-            this.sentinelState.mode = 'basemap';
-            this.sentinelState.meta = null;
-            this.clearSentinelOverlay();
-            this.sentinelState.errorMsg = lbl.fallbackUnavailable;
-            this.renderSentinelLayerControl();
-          }
-          return;
-        }
         if (reqSeq !== this.sentinelState.seq) return;
         this.clearSentinelOverlay();
         this.sentinelState.loading = false;
         this.sentinelState.mode = 'basemap';
         this.sentinelState.meta = null;
-        this.sentinelState.errorMsg = (err && err.message) ? err.message : lbl.fallbackUnavailable;
+        if ((err && err.name === 'AbortError') || typeof err === 'string') {
+          this.sentinelState.errorMsg = lbl.fallbackUnavailable;
+        } else {
+          this.sentinelState.errorMsg = (err && err.message) ? err.message : lbl.fallbackUnavailable;
+        }
         this.renderSentinelLayerControl();
       } finally {
         clearTimeout(timeoutId);

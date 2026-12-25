@@ -82,12 +82,13 @@ UI.boot('farmer',NAV,'farm_title',s=>{
       });
 
       toast(' ' + t('analyzing_satellite', 'جارٍ تحليل بيانات القمر الصناعي وتحديث حالة الحقل...'));
-      const res = await API.post(API.EP.satellite_analyze + '?role=farmer', {
+      const scanKey = `analyze:${cur().farm_id}:${Number(lat).toFixed(4)},${Number(lon).toFixed(4)}:farmer`;
+      const res = await API.runSatelliteScan(scanKey, () => API.post(API.EP.satellite_analyze + '?role=farmer', {
         lat: Number(lat),
         lon: Number(lon),
         farm_id: cur().farm_id,
         region: cur().region
-      }, { timeout: 35000 });
+      }, { timeout: 90000 }), { userInitiated: true });
 
       if (res && res.status === 'unavailable') {
         if (UI.renderTelemetryUnavailableNotice) {
@@ -103,6 +104,13 @@ UI.boot('farmer',NAV,'farm_title',s=>{
 
       if (UI.renderDroughtVerdict) {
         UI.renderDroughtVerdict(res);
+      }
+      if (window.appMap && typeof window.appMap.fetchAndRenderPixelGrid === 'function') {
+        window.appMap.fetchAndRenderPixelGrid(
+          cur().farm_id,
+          typeof data.geojson === 'string' ? data.geojson : (cur().boundary_geojson || null),
+          { lat: Number(lat), lon: Number(lon) }
+        );
       }
       const msg = t('analysis_complete', 'تم إنجاز التحليل الفضائي وتحديث حالة الحقل بنجاح!');
       toast(msg);
@@ -172,11 +180,12 @@ UI.boot('farmer',NAV,'farm_title',s=>{
       }catch(_){}
       if((!liveVerdict||String(liveVerdict.farm_id||'')!==String(activeFarm.farm_id))&&activeFarm.center_lat!=null&&activeFarm.center_lon!=null){
         try{
-          liveVerdict=await API.post(API.EP.satellite_analyze,{
+          const scanKey=`analyze:${activeFarm.farm_id}:${Number(activeFarm.center_lat).toFixed(4)},${Number(activeFarm.center_lon).toFixed(4)}:farmer`;
+          liveVerdict=await API.runSatelliteScan(scanKey,()=>API.post(API.EP.satellite_analyze+'?role=farmer',{
             lat:Number(activeFarm.center_lat),
             lon:Number(activeFarm.center_lon),
             farm_id:activeFarm.farm_id
-          });
+          },{timeout:90000}),{userInitiated:false});
           window._lastDroughtVerdict=liveVerdict;
         }catch(_){}
       }
@@ -341,7 +350,7 @@ UI.boot('farmer',NAV,'farm_title',s=>{
 
   const myFarmsSec=panel('my_farms','nav_my_farms',async sec=>{
     ensureMapReady();
-    const list=API.list(await API.get(API.EP.farms,{owner_id:s.user_id})).filter(f=>String(f.owner_id)===String(s.user_id));
+    const list=API.list(await API.get(API.EP.farms,{owner_id:s.user_id}));
     farms=list;
 
     if(window.appMap){
@@ -359,6 +368,9 @@ UI.boot('farmer',NAV,'farm_title',s=>{
     }
 
     if(!list.length || isAddingNewFarm){
+      if(window._jeUniversalFarmBarCtrl && typeof window._jeUniversalFarmBarCtrl.syncFromList==='function'){
+        window._jeUniversalFarmBarCtrl.syncFromList(list, null);
+      }
       if(window.appMap){
         window.appMap.panToBasin(s.assigned_region||'Deir_Alla');
         API.get(API.EP.farms_public_names,{exclude_owner_id:s.user_id,include_zones:'true'}).then(neighbors=>{
@@ -396,9 +408,14 @@ UI.boot('farmer',NAV,'farm_title',s=>{
       });
       return [regCard];
     }
-    if(!farmId||!list.some(f=>String(f.farm_id)===String(farmId)))setActiveFarmId(list[0].farm_id);
-    else setActiveFarmId(farmId);
-    const active=cur()||list[0];
+    const savedFarmId=farmId||localStorage.getItem('je_active_farm_id');
+    const chosenFarm=list.find(f=>String(f.farm_id)===String(savedFarmId))||list[0];
+    setActiveFarmId(chosenFarm.farm_id);
+    const active=cur()||chosenFarm;
+
+    if(window._jeUniversalFarmBarCtrl && typeof window._jeUniversalFarmBarCtrl.syncFromList==='function'){
+      window._jeUniversalFarmBarCtrl.syncFromList(list, active.farm_id);
+    }
 
     const aLat=active&&(active.center_lat!=null?active.center_lat:(active.lat!=null?active.lat:null));
     const aLon=active&&(active.center_lon!=null?active.center_lon:(active.lon!=null?active.lon:null));
@@ -411,12 +428,16 @@ UI.boot('farmer',NAV,'farm_title',s=>{
     }
 
     if(window.appMap){
+      window.appMap.registrationMode=false;
+      window.appMap.isDrawing=false;
       window.appMap.renderFarms(list,active.farm_id);
       const polySource=(active.boundary_coords&&active.boundary_coords.length>=3)?active.boundary_coords:active.boundary_geojson;
       if(polySource){
         window.appMap.loadPolygon(polySource,true,active.farm_id);
       }else if(aLat!=null&&aLon!=null){
-        window.appMap.flyTo([aLat,aLon],16);
+        window.appMap.activeFarmId=active.farm_id;
+        window.appMap.setActivePointFocus(Number(aLat), Number(aLon));
+        window.appMap.fetchAndRenderPixelGrid(active.farm_id, null, { lat: Number(aLat), lon: Number(aLon) });
       }
       if(aLat!=null && aLon!=null && UI.syncMapCoordInputs){
         setTimeout(()=>UI.syncMapCoordInputs(aLat, aLon), 150);
@@ -426,17 +447,6 @@ UI.boot('farmer',NAV,'farm_title',s=>{
           window.appMap.renderNeighborFarms(API.list(neighbors));
         }
       }).catch(()=>{});
-    }
-
-    let pxRows=[];
-    let farmTeleMeta=null;
-    try{
-      farmTeleMeta=await API.get('/api/farms/'+API.enc(active.farm_id)+'/telemetry',{role:'farmer'},{timeout:20000});
-      pxRows=API.list((farmTeleMeta&&farmTeleMeta.telemetry)||[]);
-    }catch(_){
-      try{
-        pxRows=API.list(await API.get(API.EP.pixels,{farm_id:active.farm_id,role:'farmer'}));
-      }catch(__){pxRows=[];}
     }
 
     if(active && aLat!=null && aLon!=null){
@@ -456,12 +466,13 @@ UI.boot('farmer',NAV,'farm_title',s=>{
             )
           );
         }
-        API.post(API.EP.satellite_analyze+'?role=farmer',{
+        const scanKey=`analyze:${active.farm_id}:${Number(aLat).toFixed(4)},${Number(aLon).toFixed(4)}:farmer`;
+        API.runSatelliteScan(scanKey,()=>API.post(API.EP.satellite_analyze+'?role=farmer',{
           lat:Number(aLat),
           lon:Number(aLon),
           farm_id:active.farm_id,
           region:active.region||s.assigned_region
-        },{timeout:35000}).then(res=>{
+        },{timeout:90000}),{userInitiated:false}).then(res=>{
           if(res && res.status==='unavailable'){
             if(UI.renderTelemetryUnavailableNotice){
               UI.renderTelemetryUnavailableNotice(vcHost,res.reason||res.detail,retryLiveAnalysis);
@@ -469,6 +480,11 @@ UI.boot('farmer',NAV,'farm_title',s=>{
             return;
           }
           if(UI.renderDroughtVerdict)UI.renderDroughtVerdict(res);
+          const hasPixelsNow=window.appMap&&window.appMap.pixelGridGroup&&window.appMap.pixelGridGroup.getLayers().length>0;
+          if(window.appMap&&typeof window.appMap.fetchAndRenderPixelGrid==='function'&&!hasPixelsNow){
+            const ps=(active.boundary_coords&&active.boundary_coords.length>=3)?active.boundary_coords:active.boundary_geojson;
+            window.appMap.fetchAndRenderPixelGrid(active.farm_id, typeof ps==='string'?ps:null, {lat:Number(aLat), lon:Number(aLon)});
+          }
         }).catch(err=>{
           console.warn('Auto farm live analysis unavailable:', err);
           const reason=(err&&err.data&&(err.data.reason||err.data.detail))||(err&&err.detail)||(err&&err.message)||t('error');

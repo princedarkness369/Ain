@@ -771,8 +771,17 @@ class PlantDiseaseService:
         self.model_version: str = "unknown"
         self.device: str = "cpu"
         self._warmed_up: bool = False
+        self._load_lock = threading.Lock()
         self._inference_lock = threading.Lock()
         self._load_model()
+
+    def ensure_loaded(self) -> None:
+        """Idempotent guard ensuring the model is loaded only once per process."""
+        if self.model is not None:
+            return
+        with self._load_lock:
+            if self.model is None:
+                self._load_model()
 
     def _load_model(self):
         if not CNN_MODEL_PATH.exists():
@@ -884,7 +893,10 @@ class PlantDiseaseService:
             )[0, 0]
 
             cam_bytes_tensor = (cam_resized * 255.0).clamp(0, 255).to(torch.uint8).contiguous().cpu()
-            flat_bytes = bytes(cam_bytes_tensor.view(-1).tolist())
+            try:
+                flat_bytes = cam_bytes_tensor.numpy().tobytes()
+            except Exception:
+                flat_bytes = bytes(cam_bytes_tensor.view(-1).tolist())
             cam_gray = Image.frombytes("L", (disp_w, disp_h), flat_bytes)
             heatmap_colored = ImageOps.colorize(
                 cam_gray, black=(20, 20, 100), white=(255, 30, 0), mid=(255, 180, 0)
@@ -1024,24 +1036,41 @@ class PlantDiseaseService:
           Stage 3 -> Farm Crop & Microclimate Cross-Check + Grad-CAM
         """
         if self.model is None:
-            raise RuntimeError("Plant disease model is not initialized.")
+            self.ensure_loaded()
 
+        t_phase_a0 = time.perf_counter()
         raw_img_bytes: Optional[bytes] = None
         if isinstance(image_input, Image.Image):
-            img = image_input.convert("RGB")
-            buf = io.BytesIO()
-            img.save(buf, format="PNG")
-            raw_img_bytes = buf.getvalue()
+            img = ImageOps.exif_transpose(image_input).convert("RGB")
         elif isinstance(image_input, (str, Path)):
             raw_img_bytes = Path(image_input).read_bytes()
-            img = Image.open(io.BytesIO(raw_img_bytes)).convert("RGB")
+            img = ImageOps.exif_transpose(Image.open(io.BytesIO(raw_img_bytes))).convert("RGB")
         else:
             raw_img_bytes = bytes(image_input)
-            img = Image.open(io.BytesIO(raw_img_bytes)).convert("RGB")
+            img = ImageOps.exif_transpose(Image.open(io.BytesIO(raw_img_bytes))).convert("RGB")
+        read_decode_ms = round((time.perf_counter() - t_phase_a0) * 1000.0, 2)
+
+        # Phase (b): Resize immediately upon receipt + visual features + 224x224 tensor preprocess
+        t_phase_b0 = time.perf_counter()
+        max_receipt_dim = 1024
+        if max(img.size) > max_receipt_dim:
+            img.thumbnail((max_receipt_dim, max_receipt_dim), Image.Resampling.BILINEAR)
+            buf_resized = io.BytesIO()
+            img.save(buf_resized, format="JPEG", quality=88)
+            raw_img_bytes = buf_resized.getvalue()
+        elif raw_img_bytes is None:
+            buf_png = io.BytesIO()
+            img.save(buf_png, format="JPEG", quality=90)
+            raw_img_bytes = buf_png.getvalue()
 
         vis = _extract_leaf_visual_features(img)
         is_non_leaf, non_leaf_reason = _is_non_leaf_image(vis)
         if is_non_leaf:
+            resize_preprocess_ms = round((time.perf_counter() - t_phase_b0) * 1000.0, 2)
+            logger.info(
+                "[LEAF_TIMING] rejected_non_leaf | (a) read_decode=%.2fms | (b) resize_preprocess=%.2fms",
+                read_decode_ms, resize_preprocess_ms,
+            )
             return {
                 "status": "rejected_non_leaf",
                 "rejected": True,
@@ -1062,11 +1091,16 @@ class PlantDiseaseService:
                     "ml_status": "REJECTED_OOD_NON_LEAF",
                     "model_name": f"{self.backbone_name} — {CNN_MODEL_PATH.name}",
                     "final_system_decision": "rejected_non_leaf",
+                    "phase_timings_ms": {
+                        "read_decode_ms": read_decode_ms,
+                        "resize_preprocess_ms": resize_preprocess_ms,
+                    },
                     "executed_at": datetime.now(timezone.utc).isoformat(),
                 },
             }
 
         x = preprocess_image_tensor(img, self.img_size, self.device)
+        resize_preprocess_ms = round((time.perf_counter() - t_phase_b0) * 1000.0, 2)
 
         t_start = time.perf_counter()
         with self._inference_lock:
@@ -1173,11 +1207,14 @@ class PlantDiseaseService:
             ollama_res=ollama_res,
         )
 
+        t_gradcam0 = time.perf_counter()
         gradcam_b64 = None
         if generate_heatmap:
             with self._inference_lock:
                 gradcam_b64 = self._generate_gradcam(x, img, idx)
+        gradcam_ms = round((time.perf_counter() - t_gradcam0) * 1000.0, 2)
 
+        t_ser0 = time.perf_counter()
         combined_ar = f"{sp_meta['ar']} — {stage2['health_status_ar']}"
         combined_en = f"{sp_meta['en']} — {stage2['health_status_en']}"
 
@@ -1201,12 +1238,19 @@ class PlantDiseaseService:
             })
 
         ml_status = "VERIFIED ML INFERENCE" if not backend_interventions else "HYBRID (ML + BACKEND OVERRIDE)"
+        phase_timings = {
+            "read_decode_ms": read_decode_ms,
+            "resize_preprocess_ms": resize_preprocess_ms,
+            "model_prediction_ms": inference_latency_ms,
+            "gradcam_ms": gradcam_ms,
+        }
         ml_audit = {
             "pipeline": "leaf_disease_diagnosis",
             "ml_status": ml_status,
             "model_name": f"{self.backbone_name} — {CNN_MODEL_PATH.name}",
             "model_version": self.model_version,
             "inference_latency_ms": inference_latency_ms,
+            "phase_timings_ms": phase_timings,
             "device": self.device,
             "raw_ml_prediction": {
                 "raw_disease_class": raw_pred_label,
@@ -1223,7 +1267,7 @@ class PlantDiseaseService:
             "executed_at": datetime.now(timezone.utc).isoformat(),
         }
 
-        return {
+        result_dict = {
             "status": "success",
             "rejected": False,
             "leaf_species_key": species_key,
@@ -1262,6 +1306,14 @@ class PlantDiseaseService:
             "gradcam_heatmap_base64": gradcam_b64,
             "ml_audit": ml_audit,
         }
+        serialization_ms = round((time.perf_counter() - t_ser0) * 1000.0, 2)
+        phase_timings["serialization_ms"] = serialization_ms
+        logger.info(
+            "[LEAF_TIMING] (a) read_decode=%.2fms | (b) resize_preprocess=%.2fms | "
+            "(c) model_prediction=%.2fms | gradcam=%.2fms | (d) serialization=%.2fms",
+            read_decode_ms, resize_preprocess_ms, inference_latency_ms, gradcam_ms, serialization_ms,
+        )
+        return result_dict
 
 
 # Global Singleton Instance

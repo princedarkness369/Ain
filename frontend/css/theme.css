@@ -42,66 +42,21 @@ a:hover {
   color: var(--brand-emerald-hover);
 }
 
-/* Unified Moving Blurred Gradient Orbs Backdrop (#10A37F, #6EE7B7, #A7F3D0) */
+/* Clean Static Gradient Backdrop (Zero Animated Orbs / Zero Particle Loops) */
 .je-ambient-orbs {
   position: fixed;
   inset: 0;
   z-index: 0;
   pointer-events: none;
   overflow: hidden;
-  background: var(--bg-app);
+  background: radial-gradient(circle at 12% 10%, rgba(16, 163, 127, 0.10) 0%, transparent 48%),
+              radial-gradient(circle at 88% 85%, rgba(110, 231, 183, 0.12) 0%, transparent 52%),
+              var(--bg-app);
 }
-.je-orb {
-  position: absolute;
-  border-radius: 50%;
-  filter: blur(68px);
-  will-change: transform;
-  pointer-events: none;
-}
-.je-orb-1 {
-  width: min(56vw, 680px);
-  height: min(56vw, 680px);
-  top: -12%;
-  left: 2%;
-  background: radial-gradient(circle, rgba(16, 163, 127, 0.34) 0%, rgba(16, 163, 127, 0) 70%);
-  animation: je-orb-drift-1 18s ease-in-out infinite alternate;
-}
-.je-orb-2 {
-  width: min(50vw, 620px);
-  height: min(50vw, 620px);
-  top: 22%;
-  right: -8%;
-  background: radial-gradient(circle, rgba(110, 231, 183, 0.38) 0%, rgba(110, 231, 183, 0) 70%);
-  animation: je-orb-drift-2 22s ease-in-out infinite alternate;
-}
-.je-orb-3 {
-  width: min(54vw, 660px);
-  height: min(54vw, 660px);
-  bottom: -14%;
-  left: 14%;
-  background: radial-gradient(circle, rgba(167, 243, 208, 0.42) 0%, rgba(167, 243, 208, 0) 70%);
-  animation: je-orb-drift-3 20s ease-in-out infinite alternate;
-}
-[data-theme="dark"] .je-orb-1 {
-  background: radial-gradient(circle, rgba(16, 163, 127, 0.24) 0%, rgba(16, 163, 127, 0) 70%);
-}
-[data-theme="dark"] .je-orb-2 {
-  background: radial-gradient(circle, rgba(110, 231, 183, 0.16) 0%, rgba(110, 231, 183, 0) 70%);
-}
-[data-theme="dark"] .je-orb-3 {
-  background: radial-gradient(circle, rgba(167, 243, 208, 0.14) 0%, rgba(167, 243, 208, 0) 70%);
-}
-@keyframes je-orb-drift-1 {
-  0%   { transform: translate3d(0, 0, 0) scale(1); }
-  100% { transform: translate3d(56px, 34px, 0) scale(1.06); }
-}
-@keyframes je-orb-drift-2 {
-  0%   { transform: translate3d(0, 0, 0) scale(1); }
-  100% { transform: translate3d(-52px, -30px, 0) scale(1.05); }
-}
-@keyframes je-orb-drift-3 {
-  0%   { transform: translate3d(0, 0, 0) scale(1); }
-  100% { transform: translate3d(44px, -36px, 0) scale(1.07); }
+[data-theme="dark"] .je-ambient-orbs {
+  background: radial-gradient(circle at 12% 10%, rgba(16, 163, 127, 0.12) 0%, transparent 48%),
+              radial-gradient(circle at 88% 85%, rgba(16, 163, 127, 0.08) 0%, transparent 52%),
+              var(--bg-app);
 }
 
 /* Optional subtle terrain layer blended over orbs on Landing */

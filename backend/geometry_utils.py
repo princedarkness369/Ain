@@ -38,16 +38,29 @@ OVERLAP_CONFLICT_EN = (
 OVERLAP_CONFLICT_DETAIL = f"{OVERLAP_CONFLICT_AR} | {OVERLAP_CONFLICT_EN}"
 
 
-def build_overlap_messages(conflicting_farm_name: Optional[str] = None) -> Tuple[str, str, str]:
+def build_overlap_messages(
+    conflicting_farm_name: Optional[str] = None,
+    is_own_farm: bool = False,
+) -> Tuple[str, str, str]:
     """Builds standardized bilingual overlap error messages naming the conflicting farm."""
     clean_name = (conflicting_farm_name or "").strip()
     ar_name = clean_name or "مزرعة مسجلة"
     en_name = clean_name or "existing farm"
-    msg_ar = f"تتعارض الحدود المحددة مع ملكية مزرعة مسجلة مسبقاً ({ar_name}). تم إلغاء الطلب والتحديد بالكامل."
-    msg_en = (
-        f"The selected boundaries conflict with an already registered farm ({en_name}). "
-        "The request and selection have been completely cancelled."
-    )
+    if is_own_farm:
+        msg_ar = (
+            f"هذه الحدود تتطابق أو تتداخل مع مزرعتك المسجلة مسبقاً ({ar_name}). "
+            "يمكنك تحديد مزرعتك الحالية أو استخدام خيار «تعديل حدود المزرعة» بدلاً من إعادة رسمها."
+        )
+        msg_en = (
+            f"The selected boundaries overlap with your own already registered farm ({en_name}). "
+            "Select your existing farm or use Edit Farm Boundaries instead of redrawing."
+        )
+    else:
+        msg_ar = f"تتعارض الحدود المحددة مع ملكية مزرعة مسجلة مسبقاً ({ar_name}). تم إلغاء الطلب والتحديد بالكامل."
+        msg_en = (
+            f"The selected boundaries conflict with an already registered farm ({en_name}). "
+            "The request and selection have been completely cancelled."
+        )
     return msg_ar, msg_en, f"{msg_ar} | {msg_en}"
 
 
@@ -70,13 +83,15 @@ class FarmOverlapConflictError(ValueError):
         conflicting_farm_name: Optional[str] = None,
         reason: str = "overlap",
         overlap_pct: Optional[float] = None,
+        is_own_farm: bool = False,
     ):
-        msg_ar, msg_en, default_detail = build_overlap_messages(conflicting_farm_name)
+        msg_ar, msg_en, default_detail = build_overlap_messages(conflicting_farm_name, is_own_farm=is_own_farm)
         super().__init__(message or default_detail)
         self.conflicting_farm_id = conflicting_farm_id
         self.conflicting_farm_name = conflicting_farm_name
         self.reason = reason
         self.overlap_pct = overlap_pct
+        self.is_own_farm = bool(is_own_farm)
         self.message_ar = msg_ar
         self.message_en = msg_en
 
@@ -359,12 +374,19 @@ def _build_valid_shapely_polygon(xy_pts: Sequence[Tuple[float, float]]):
     return poly
 
 
+def _is_same_owner(candidate_owner_id: Optional[str], existing_owner_id: Optional[str]) -> bool:
+    c = str(candidate_owner_id or "").strip().lower()
+    e = str(existing_owner_id or "").strip().lower()
+    return bool(c and e and c == e)
+
+
 def check_polygon_overlap(
     new_points: Sequence[Tuple[float, float]],
     existing_farms: Sequence[Dict[str, Any]],
     exclude_farm_id: Optional[str] = None,
     min_clearance_m: float = MIN_ADJACENT_CLEARANCE_METERS,
     overlap_threshold_ratio: float = OVERLAP_AREA_RATIO_THRESHOLD,
+    candidate_owner_id: Optional[str] = None,
 ) -> None:
     """
     Validates a candidate N-point polygon against all existing registered farms and zones
@@ -397,7 +419,8 @@ def check_polygon_overlap(
             continue
 
         ex_name = (existing.get("farm_name") or existing.get("zone_name") or ex_id or "").strip() or str(ex_id or "مزرعة مسجلة")
-        _, _, conflict_detail = build_overlap_messages(ex_name)
+        is_own = _is_same_owner(candidate_owner_id, existing.get("owner_id"))
+        _, _, conflict_detail = build_overlap_messages(ex_name, is_own_farm=is_own)
 
         ex_pts = parse_polygon_points(
             existing.get("boundary_geojson"),
@@ -414,16 +437,18 @@ def check_polygon_overlap(
                             conflict_detail,
                             conflicting_farm_id=str(ex_id) if ex_id else None,
                             conflicting_farm_name=ex_name,
-                            reason="contains_existing_farm_center",
+                            reason="same_owner_overlap" if is_own else "contains_existing_farm_center",
                             overlap_pct=100.0,
+                            is_own_farm=is_own,
                         )
                 elif point_in_polygon_xy(px, py, new_xy):
                     raise FarmOverlapConflictError(
                         conflict_detail,
                         conflicting_farm_id=str(ex_id) if ex_id else None,
                         conflicting_farm_name=ex_name,
-                        reason="contains_existing_farm_center",
+                        reason="same_owner_overlap" if is_own else "contains_existing_farm_center",
                         overlap_pct=100.0,
+                        is_own_farm=is_own,
                     )
             continue
 
@@ -458,8 +483,9 @@ def check_polygon_overlap(
                         conflict_detail,
                         conflicting_farm_id=str(ex_id) if ex_id else None,
                         conflicting_farm_name=ex_name,
-                        reason="shapely_polygon_intersection",
+                        reason="same_owner_overlap" if is_own else "shapely_polygon_intersection",
                         overlap_pct=overlap_pct,
+                        is_own_farm=is_own,
                     )
 
                 if new_shp.intersects(ex_shp):
@@ -467,8 +493,9 @@ def check_polygon_overlap(
                         conflict_detail,
                         conflicting_farm_id=str(ex_id) if ex_id else None,
                         conflicting_farm_name=ex_name,
-                        reason="shared_interior_or_boundary_intersection",
+                        reason="same_owner_overlap" if is_own else "shared_interior_or_boundary_intersection",
                         overlap_pct=overlap_pct,
+                        is_own_farm=is_own,
                     )
 
                 if new_shp.distance(ex_shp) < min_clearance_m:
@@ -476,8 +503,9 @@ def check_polygon_overlap(
                         conflict_detail,
                         conflicting_farm_id=str(ex_id) if ex_id else None,
                         conflicting_farm_name=ex_name,
-                        reason="boundary_within_5m_clearance",
+                        reason="same_owner_overlap" if is_own else "boundary_within_5m_clearance",
                         overlap_pct=overlap_pct,
+                        is_own_farm=is_own,
                     )
 
         # Fallback metric checks (also runs if shapely polygon collapsed)
@@ -492,7 +520,8 @@ def check_polygon_overlap(
                         conflict_detail,
                         conflicting_farm_id=str(ex_id) if ex_id else None,
                         conflicting_farm_name=ex_name,
-                        reason="vertex_or_edge_within_5m",
+                        reason="same_owner_overlap" if is_own else "vertex_or_edge_within_5m",
+                        is_own_farm=is_own,
                     )
 
         for px, py in ex_xy:
@@ -504,7 +533,8 @@ def check_polygon_overlap(
                         conflict_detail,
                         conflicting_farm_id=str(ex_id) if ex_id else None,
                         conflicting_farm_name=ex_name,
-                        reason="existing_vertex_within_5m",
+                        reason="same_owner_overlap" if is_own else "existing_vertex_within_5m",
+                        is_own_farm=is_own,
                     )
 
         if point_in_polygon_xy(new_cx, new_cy, ex_xy) or any(
@@ -514,7 +544,8 @@ def check_polygon_overlap(
                 conflict_detail,
                 conflicting_farm_id=str(ex_id) if ex_id else None,
                 conflicting_farm_name=ex_name,
-                reason="new_vertex_inside_existing_farm",
+                reason="same_owner_overlap" if is_own else "new_vertex_inside_existing_farm",
+                is_own_farm=is_own,
             )
 
         ex_cx = sum(p[0] for p in ex_xy) / n_ex
@@ -526,7 +557,8 @@ def check_polygon_overlap(
                 conflict_detail,
                 conflicting_farm_id=str(ex_id) if ex_id else None,
                 conflicting_farm_name=ex_name,
-                reason="existing_vertex_inside_new_farm",
+                reason="same_owner_overlap" if is_own else "existing_vertex_inside_new_farm",
+                is_own_farm=is_own,
             )
 
         for i in range(n_new):
@@ -540,7 +572,8 @@ def check_polygon_overlap(
                         conflict_detail,
                         conflicting_farm_id=str(ex_id) if ex_id else None,
                         conflicting_farm_name=ex_name,
-                        reason="edge_crossing_overlap",
+                        reason="same_owner_overlap" if is_own else "edge_crossing_overlap",
+                        is_own_farm=is_own,
                     )
 
 
@@ -550,6 +583,7 @@ def check_point_overlap(
     existing_farms: Sequence[Dict[str, Any]],
     exclude_farm_id: Optional[str] = None,
     min_clearance_m: float = MIN_ADJACENT_CLEARANCE_METERS,
+    candidate_owner_id: Optional[str] = None,
 ) -> None:
     """Checks if a single (lat, lon) coordinate falls inside or within 5m of any existing farm polygon."""
     exclude_id_norm = str(exclude_farm_id).strip() if exclude_farm_id is not None and str(exclude_farm_id).strip() else None
@@ -558,7 +592,8 @@ def check_point_overlap(
         if exclude_id_norm and ex_id and str(ex_id).strip() == exclude_id_norm:
             continue
         ex_name = (existing.get("farm_name") or existing.get("zone_name") or ex_id or "").strip() or str(ex_id or "مزرعة مسجلة")
-        _, _, conflict_detail = build_overlap_messages(ex_name)
+        is_own = _is_same_owner(candidate_owner_id, existing.get("owner_id"))
+        _, _, conflict_detail = build_overlap_messages(ex_name, is_own_farm=is_own)
         ex_pts = parse_polygon_points(
             existing.get("boundary_geojson"),
             existing.get("boundary_coords"),
@@ -573,7 +608,8 @@ def check_point_overlap(
                         conflict_detail,
                         conflicting_farm_id=str(ex_id) if ex_id else None,
                         conflicting_farm_name=ex_name,
-                        reason="point_matches_existing_farm",
+                        reason="same_owner_overlap" if is_own else "point_matches_existing_farm",
+                        is_own_farm=is_own,
                     )
             continue
         ordered_ex = ensure_simple_polygon_order(ex_pts)
@@ -585,14 +621,16 @@ def check_point_overlap(
                     conflict_detail,
                     conflicting_farm_id=str(ex_id) if ex_id else None,
                     conflicting_farm_name=ex_name,
-                    reason="point_inside_existing_farm",
+                    reason="same_owner_overlap" if is_own else "point_inside_existing_farm",
+                    is_own_farm=is_own,
                 )
         elif point_in_polygon_xy(0.0, 0.0, ex_xy):
             raise FarmOverlapConflictError(
                 conflict_detail,
                 conflicting_farm_id=str(ex_id) if ex_id else None,
                 conflicting_farm_name=ex_name,
-                reason="point_inside_existing_farm",
+                reason="same_owner_overlap" if is_own else "point_inside_existing_farm",
+                is_own_farm=is_own,
             )
 
 

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import hmac
 import io
 import json
@@ -26,6 +27,7 @@ import os
 import re
 import secrets
 import shutil
+import threading
 import time
 from datetime import datetime, date, timedelta, timezone
 from pathlib import Path
@@ -76,6 +78,7 @@ from geometry_utils import (
 )
 from disease_service import leaf_disease_service
 from db_connection import (
+    DatabaseUnavailableError,
     list_public_farm_names,
     read_pixel_live,
     read_pixel_live_near,
@@ -139,6 +142,31 @@ router = APIRouter(prefix="/api", tags=["Jordan's Eye Web APIs"])
 DOCS_DIR = Path(RAG_DOCUMENTS_DIR)
 
 security = HTTPBearer(auto_error=False)
+
+_SAT_RESPONSE_CACHE_LOCK = threading.Lock()
+_SAT_RESPONSE_CACHE: Dict[Tuple[Any, ...], Tuple[float, Dict[str, Any]]] = {}
+
+
+def _sat_cache_get(key: Tuple[Any, ...], ttl_sec: float = 120.0) -> Optional[Dict[str, Any]]:
+    now = time.monotonic()
+    with _SAT_RESPONSE_CACHE_LOCK:
+        item = _SAT_RESPONSE_CACHE.get(key)
+        if not item:
+            return None
+        ts, payload = item
+        if (now - ts) > ttl_sec:
+            _SAT_RESPONSE_CACHE.pop(key, None)
+            return None
+        return copy.deepcopy(payload)
+
+
+def _sat_cache_set(key: Tuple[Any, ...], payload: Dict[str, Any], max_entries: int = 128) -> None:
+    now = time.monotonic()
+    with _SAT_RESPONSE_CACHE_LOCK:
+        if len(_SAT_RESPONSE_CACHE) >= max_entries:
+            oldest = min(_SAT_RESPONSE_CACHE.keys(), key=lambda k: _SAT_RESPONSE_CACHE[k][0])
+            _SAT_RESPONSE_CACHE.pop(oldest, None)
+        _SAT_RESPONSE_CACHE[key] = (now, copy.deepcopy(payload))
 
 
 ALLOWED_ROLES = {"farmer", "agronomist", "researcher", "admin"}
@@ -229,23 +257,30 @@ def _filter_payload_for_role(payload: Dict[str, Any], role: Optional[str]) -> Di
     # Extract v5pro_predictions & live_readings safely before stripping acronyms
     v5_raw = payload.get("v5pro_predictions")
     ovars_src = payload.get("observed_variables") or payload.get("forecasted_variables") or {}
+    tele_dict = payload.get("telemetry") if isinstance(payload.get("telemetry"), dict) else {}
     mw_src = payload.get("micro_weather") or {}
     live_readings = None
-    if ovars_src or mw_src:
+    if ovars_src or mw_src or tele_dict:
         sm_v = ovars_src.get("Soil_Moisture")
-        sm_pct_lr = round(float(sm_v) * 100.0 if (sm_v is not None and float(sm_v) <= 1.0) else float(sm_v), 1) if sm_v is not None else payload.get("soil_moisture_pct")
+        if sm_v is None:
+            sm_v = tele_dict.get("soil_moisture")
+        sm_pct_lr = (
+            round(float(sm_v) * 100.0 if (sm_v is not None and float(sm_v) <= 1.0) else float(sm_v), 1)
+            if sm_v is not None
+            else (tele_dict.get("soil_moisture_pct") if tele_dict.get("soil_moisture_pct") is not None else payload.get("soil_moisture_pct"))
+        )
         live_readings = {
-            "vci": ovars_src.get("VCI"),
-            "ndvi": ovars_src.get("NDVI"),
-            "ndwi": ovars_src.get("NDWI"),
+            "vci": ovars_src.get("VCI") if ovars_src.get("VCI") is not None else tele_dict.get("vci"),
+            "ndvi": ovars_src.get("NDVI") if ovars_src.get("NDVI") is not None else tele_dict.get("ndvi"),
+            "ndwi": ovars_src.get("NDWI") if ovars_src.get("NDWI") is not None else tele_dict.get("ndwi"),
             "soil_moisture_pct": sm_pct_lr,
-            "temperature_c": mw_src.get("temperature_c", ovars_src.get("Temperature")),
+            "temperature_c": mw_src.get("temperature_c", ovars_src.get("Temperature", tele_dict.get("temperature"))),
             "rain_mm": mw_src.get("expected_rain_mm", ovars_src.get("daily_precipitation_mm", ovars_src.get("precipitation_mm"))),
             "wind_speed_ms": mw_src.get("wind_speed_ms", ovars_src.get("wind_speed_ms")),
             "humidity_pct": mw_src.get("relative_humidity_pct", ovars_src.get("relative_humidity_pct")),
             "dew_point_c": mw_src.get("dew_point_c", ovars_src.get("dew_point_c")),
-            "capture_date": ovars_src.get("capture_date"),
-            "cloud_pct": ovars_src.get("cloud_pct", mw_src.get("cloud_cover_pct")),
+            "capture_date": ovars_src.get("capture_date") or payload.get("capture_date") or (v5_raw or {}).get("capture_date"),
+            "cloud_pct": ovars_src.get("cloud_pct") if ovars_src.get("cloud_pct") is not None else (payload.get("cloud_pct") if payload.get("cloud_pct") is not None else mw_src.get("cloud_cover_pct")),
         }
 
     if role == "farmer":
@@ -403,6 +438,7 @@ def _overlap_conflict_response(exc: FarmOverlapConflictError) -> JSONResponse:
             "conflicting_farm_id": exc.conflicting_farm_id,
             "conflicting_farm_name": exc.conflicting_farm_name,
             "overlap_pct": getattr(exc, "overlap_pct", None),
+            "is_own_farm": bool(getattr(exc, "is_own_farm", False)),
             "reason": exc.reason,
         },
     )
@@ -583,6 +619,7 @@ class OverlapCheckRequest(BaseModel):
     exclude_farm_id: Optional[str] = None
     farm_id: Optional[str] = None
     current_farm_id: Optional[str] = None
+    owner_id: Optional[str] = None
 
 
 class FarmUpdateRequest(BaseModel):
@@ -734,6 +771,8 @@ def api_auth_register(request: RegisterRequest):
         }
     except ValueError as ve:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
+    except DatabaseUnavailableError as dbe:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(dbe))
     except Exception as e:
         logger.error(f"Registration error: {e}", exc_info=True)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="فشل إنشاء الحساب. يرجى المحاولة لاحقاً.")
@@ -769,7 +808,21 @@ def _clear_session_cookie(response: Response, request: Request) -> None:
 @router.post("/auth/login", summary="Login with Phone/Email and Password")
 def api_auth_login(request_body: LoginRequest, request: Request, response: Response):
     """Authenticates against PostgreSQL SYSTEM_USER password_hash and returns signed session token + HttpOnly cookie."""
-    user = authenticate_user(request_body.identifier, request_body.password)
+    try:
+        user = authenticate_user(request_body.identifier, request_body.password)
+    except DatabaseUnavailableError as dbe:
+        logger.error(f"Login blocked due to PostgreSQL unavailability: {dbe}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="قاعدة البيانات غير متاحة مؤقتاً (PostgreSQL). يرجى إعادة المحاولة بعد لحظات. | Database temporarily unavailable.",
+        )
+    except Exception as exc:
+        logger.error(f"Unexpected login error: {exc}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="تعذّر إتمام تسجيل الدخول حالياً. يرجى المحاولة مرة أخرى.",
+        )
+
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -841,7 +894,13 @@ def api_auth_google_id_token(payload: GoogleTokenLoginRequest, request: Request,
     idinfo = _verify_google_id_token(payload.credential)
     email = str(idinfo.get("email") or "").strip()
     full_name = str(idinfo.get("name") or email.split("@")[0]).strip()
-    user = find_or_create_google_user(email=email, full_name=full_name, default_role=payload.role)
+    try:
+        user = find_or_create_google_user(email=email, full_name=full_name, default_role=payload.role)
+    except DatabaseUnavailableError as dbe:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(dbe))
+    except Exception as exc:
+        logger.error(f"Google login error: {exc}", exc_info=True)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="تعذّر تسجيل الدخول عبر Google.")
     token = create_session_token(user["user_id"], user["role"])
     _set_session_cookie(response, request, token)
     return {
@@ -971,10 +1030,19 @@ def api_auth_me(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="يجب تسجيل الدخول للوصول إلى بيانات الحساب.",
         )
-    u = get_user_by_id(effective_uid)
-    if not u:
-        raise HTTPException(status_code=404, detail="الحساب غير موجود.")
-    return {"status": "success", "user": u}
+    try:
+        u = get_user_by_id(effective_uid)
+        if not u:
+            raise HTTPException(status_code=404, detail="الحساب غير موجود.")
+        user_farms = list_farms(owner_id=u["user_id"])
+        return {"status": "success", "user": u, "farms_count": len(user_farms)}
+    except HTTPException:
+        raise
+    except DatabaseUnavailableError as dbe:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(dbe))
+    except Exception as exc:
+        logger.error(f"/auth/me error: {exc}", exc_info=True)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="تعذّر التحقق من بيانات الحساب.")
 
 
 @router.patch("/auth/profile", summary="Update Authenticated User Profile & Active Farm Cover Photo")
@@ -1212,17 +1280,38 @@ def _ensure_live_farm_telemetry(farm: Dict[str, Any], force_refresh: bool = True
         logger.debug(f"Notice persisting live farm telemetry for {fid}: {wpe}")
 
     serialized_px = dict(px_rec, date=now_dt.strftime("%Y-%m-%d %H:%M:%S"))
+    obs_vars = ml_res.get("observed_variables") or {}
     return {
         "pixel": serialized_px,
+        "region": ml_res.get("region"),
+        "region_ar": ml_res.get("region_ar"),
         "is_outside_jordan": False,
         "country_name": "Jordan",
         "locality_name": ml_res["locality_name"],
         "ml_generalization_audit": ml_res.get("ml_generalization_audit"),
         "observed_at_utc": ml_res.get("observed_at_utc"),
         "observed_at_local": ml_res.get("observed_at_local"),
+        "capture_date": obs_vars.get("capture_date"),
+        "cloud_pct": obs_vars.get("cloud_pct"),
+        "v5pro_predictions": ml_res.get("v5pro_predictions"),
+        "forecast_monthly_vci": ml_res.get("forecast_monthly_vci"),
+        "observed_variables": obs_vars,
+        "forecasted_variables": ml_res.get("forecasted_variables"),
+        "soil_moisture_pct": ml_res.get("soil_moisture_pct"),
+        "root_zone_moisture_pct": ml_res.get("root_zone_moisture_pct"),
+        "predicted_drought_class": ml_res.get("predicted_drought_class"),
+        "has_drought": ml_res.get("has_drought"),
+        "recommended_water_m3_per_dunum": ml_res.get("recommended_water_m3_per_dunum"),
+        "drought_status_ar": ml_res.get("drought_status_ar"),
+        "drought_status_en": ml_res.get("drought_status_en"),
+        "irrigation_advice_ar": ml_res.get("irrigation_advice_ar"),
+        "irrigation_advice_en": ml_res.get("irrigation_advice_en"),
+        "ml_audit": ml_res.get("ml_audit"),
         "micro_weather": ml_res.get("micro_weather"),
         "rain_forecast": ml_res.get("rain_forecast"),
         "safe_spray_window": ml_res.get("safe_spray_window"),
+        "daily_forecast_5d": ml_res.get("daily_forecast_5d") or [],
+        "thermal_outlook_5d": ml_res.get("thermal_outlook_5d"),
     }
 
 
@@ -1235,7 +1324,8 @@ def api_get_farms(
 ):
     """Retrieves farms from FARM_HISTORY."""
     try:
-        effective_owner = owner_id or username or ((token_payload.get("user_id") or token_payload.get("sub")) if token_payload else None)
+        tok_uid = (token_payload.get("user_id") or token_payload.get("sub")) if token_payload else None
+        effective_owner = (owner_id or "").strip() or (username or "").strip() or (str(tok_uid).strip() if tok_uid else None)
         farms_list = list_farms(owner_id=effective_owner, region=region, username=username)
         for fm in farms_list:
             fm["is_outside_jordan"] = False
@@ -1269,19 +1359,25 @@ def api_get_public_farm_names(exclude_owner_id: Optional[str] = None, include_zo
 
 
 @router.post("/farms/check-overlap", summary="Pre-check Farm or Zone Polygon for Spatial Overlap & Jordan Bounds")
-def api_check_farm_overlap(request: OverlapCheckRequest):
+def api_check_farm_overlap(
+    request: OverlapCheckRequest,
+    token_payload: Optional[Dict[str, Any]] = Depends(get_current_user_token),
+):
     """
     Validates a candidate polygon or coordinate against Jordan bounds and ALL existing
     farms/study zones in PostgreSQL. Returns HTTP 409 Conflict if any overlap exists.
     """
     try:
         effective_exclude_id = request.exclude_farm_id or request.farm_id or request.current_farm_id
+        tok_uid = (token_payload.get("user_id") or token_payload.get("sub")) if token_payload else None
+        candidate_owner = request.owner_id or (str(tok_uid).strip() if tok_uid else None)
         return check_spatial_overlap_against_db(
             boundary_geojson=request.boundary_geojson,
             boundary_coords=request.boundary_coords,
             lat=request.lat,
             lon=request.lon,
             exclude_farm_id=effective_exclude_id,
+            candidate_owner_id=candidate_owner,
         )
     except FarmOverlapConflictError as oce:
         return _overlap_conflict_response(oce)
@@ -1316,6 +1412,7 @@ def api_create_farm(
                 lat=request.center_lat,
                 lon=request.center_lon,
                 exclude_farm_id=None,
+                candidate_owner_id=effective_owner,
             )
 
         farm = create_farm({
@@ -1355,7 +1452,7 @@ def api_create_farm(
 
 
 @router.get("/farms/{farm_id}/telemetry", summary="Get Farm Live Telemetry History")
-def api_get_farm_telemetry(
+async def api_get_farm_telemetry(
     farm_id: str,
     limit: int = 20,
     role: Optional[str] = Query(default=None),
@@ -1364,7 +1461,7 @@ def api_get_farm_telemetry(
     """
     Returns live PIXEL_LIVE telemetry for a registered farm, filtered strictly by role.
     """
-    try:
+    def _run_sync():
         effective_role = _resolve_role(role, token_payload)
         farm = get_farm_context(farm_id)
         if not farm:
@@ -1372,6 +1469,20 @@ def api_get_farm_telemetry(
         c_lat = float(farm["center_lat"])
         c_lon = float(farm["center_lon"])
         validate_jordan_coordinates(c_lat, c_lon)
+        date_window_key = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        tele_cache_key = (
+            "farm_telemetry",
+            str(farm_id),
+            round(c_lat, 4),
+            round(c_lon, 4),
+            date_window_key,
+            int(limit),
+            str(effective_role or ""),
+        )
+        cached_tele = _sat_cache_get(tele_cache_key, ttl_sec=180.0)
+        if cached_tele is not None:
+            return cached_tele
+
         live_info = _ensure_live_farm_telemetry(farm)
         rows = read_pixel_live(farm_id=farm_id, limit=limit)
         if not rows and live_info and live_info.get("pixel"):
@@ -1400,22 +1511,49 @@ def api_get_farm_telemetry(
         weather_live = satellite_service.fetch_local_weather(c_lat, c_lon)
         mw_bundle = build_micro_weather_and_rain_summary(weather_live)
         role_horizons = get_role_forecast_horizons(effective_role, weather_live)
+        daily_5d = weather_live.get("daily_forecast_5d") or (live_info.get("daily_forecast_5d") if live_info else []) or []
+        thermal_5d = weather_live.get("thermal_outlook_5d") or (live_info.get("thermal_outlook_5d") if live_info else None) or satellite_service.build_thermal_outlook_5d(daily_5d)
         resp_payload = {
             "status": "success",
             "farm_id": farm_id,
+            "region": (live_info or {}).get("region") or farm.get("region"),
+            "region_ar": (live_info or {}).get("region_ar"),
             "is_outside_jordan": False,
             "country_name": "Jordan",
             "locality_name": live_info["locality_name"] if live_info else geo["locality_name"],
             "drought_color_hex": top_spec["color_hex"],
             "status_key": top_spec["status_key"],
+            "capture_date": (live_info or {}).get("capture_date"),
+            "cloud_pct": (live_info or {}).get("cloud_pct"),
+            "v5pro_predictions": (live_info or {}).get("v5pro_predictions"),
+            "forecast_monthly_vci": (live_info or {}).get("forecast_monthly_vci"),
+            "observed_variables": (live_info or {}).get("observed_variables"),
+            "forecasted_variables": (live_info or {}).get("forecasted_variables"),
+            "soil_moisture_pct": (live_info or {}).get("soil_moisture_pct"),
+            "root_zone_moisture_pct": (live_info or {}).get("root_zone_moisture_pct"),
+            "predicted_drought_class": (live_info or {}).get("predicted_drought_class"),
+            "has_drought": (live_info or {}).get("has_drought"),
+            "recommended_water_m3_per_dunum": (live_info or {}).get("recommended_water_m3_per_dunum"),
+            "drought_status_ar": (live_info or {}).get("drought_status_ar"),
+            "drought_status_en": (live_info or {}).get("drought_status_en"),
+            "irrigation_advice_ar": (live_info or {}).get("irrigation_advice_ar"),
+            "irrigation_advice_en": (live_info or {}).get("irrigation_advice_en"),
             "micro_weather": mw_bundle["micro_weather"],
             "rain_forecast": mw_bundle["rain_forecast"],
             "safe_spray_window": mw_bundle["safe_spray_window"],
+            "daily_forecast_5d": daily_5d,
+            "thermal_outlook_5d": thermal_5d,
             "forecast_horizons": role_horizons,
             "ml_generalization_audit": live_info.get("ml_generalization_audit") if live_info else None,
+            "ml_audit": live_info.get("ml_audit") if live_info else None,
             "telemetry": rows,
         }
-        return _filter_payload_for_role(resp_payload, effective_role)
+        filtered_tele = _filter_payload_for_role(resp_payload, effective_role)
+        _sat_cache_set(tele_cache_key, filtered_tele)
+        return filtered_tele
+
+    try:
+        return await asyncio.to_thread(_run_sync)
     except JordanDomainError as jde:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(jde))
     except LiveTelemetryUnavailableError as lte:
@@ -1872,7 +2010,7 @@ def api_put_farm_by_id(farm_id: str, payload: Dict[str, Any]):
 
 
 @router.post("/farms/{farm_id}/evaluate", summary="Evaluate Farm with Live Satellite + ML + FAO-56 & Company Stamp")
-def api_evaluate_farm(
+async def api_evaluate_farm(
     farm_id: str,
     payload: Optional[Dict[str, Any]] = None,
     token_payload: Optional[Dict[str, Any]] = Depends(get_current_user_token),
@@ -1881,7 +2019,7 @@ def api_evaluate_farm(
     Runs a full live satellite + ML (drought_forecaster_v2.joblib) + FAO-56 evaluation on the farm,
     persists the live observation, and stamps the evaluator's identity and company/firm affiliation.
     """
-    try:
+    def _run_sync():
         farm = get_farm_context(farm_id)
         if not farm:
             raise HTTPException(status_code=404, detail="المزرعة غير موجودة.")
@@ -1916,10 +2054,15 @@ def api_evaluate_farm(
             ndvi=ndvi,
         )
 
+        daily_5d = (live_info or {}).get("daily_forecast_5d") or []
+        thermal_5d = (live_info or {}).get("thermal_outlook_5d") or satellite_service.build_thermal_outlook_5d(daily_5d)
+
         eval_payload = {
             "status": "evaluated",
             "farm_id": farm_id,
             "farm_name": farm.get("farm_name"),
+            "region": (live_info or {}).get("region") or farm.get("region"),
+            "region_ar": (live_info or {}).get("region_ar"),
             "crop_type": farm.get("crop_type"),
             "soil_type": farm.get("soil_type"),
             "irrigation_type": farm.get("irrigation_type"),
@@ -1929,19 +2072,30 @@ def api_evaluate_farm(
             "locality_name": (live_info or {}).get("locality_name", ""),
             "observed_at_utc": (live_info or {}).get("observed_at_utc"),
             "observed_at_local": (live_info or {}).get("observed_at_local"),
+            "capture_date": (live_info or {}).get("capture_date"),
+            "cloud_pct": (live_info or {}).get("cloud_pct"),
             "predicted_drought_class": hydro["final_class"],
             "has_drought": hydro["has_drought"],
             "recommended_water_m3_per_dunum": hydro["recommended_water_m3_per_dunum"],
             "daily_water_liters_per_m2": hydro["recommended_water_m3_per_dunum"],
+            "soil_moisture_pct": (live_info or {}).get("soil_moisture_pct", sm_pct),
+            "root_zone_moisture_pct": (live_info or {}).get("root_zone_moisture_pct", sm_pct),
             "drought_status_ar": hydro["status_ar"],
             "drought_status_en": hydro["status_en"],
             "irrigation_advice_ar": hydro["advice_ar"],
             "irrigation_advice_en": hydro["advice_en"],
+            "v5pro_predictions": (live_info or {}).get("v5pro_predictions"),
+            "forecast_monthly_vci": (live_info or {}).get("forecast_monthly_vci"),
+            "observed_variables": (live_info or {}).get("observed_variables"),
+            "forecasted_variables": (live_info or {}).get("forecasted_variables"),
             "telemetry": px,
             "micro_weather": (live_info or {}).get("micro_weather"),
             "rain_forecast": (live_info or {}).get("rain_forecast"),
             "safe_spray_window": (live_info or {}).get("safe_spray_window"),
+            "daily_forecast_5d": daily_5d,
+            "thermal_outlook_5d": thermal_5d,
             "ml_generalization_audit": (live_info or {}).get("ml_generalization_audit"),
+            "ml_audit": (live_info or {}).get("ml_audit"),
             "evaluation_stamp": {
                 "evaluated_by_name": evaluator_name,
                 "evaluated_by_role": evaluator_role,
@@ -1954,6 +2108,9 @@ def api_evaluate_farm(
             token_payload,
         )
         return _filter_payload_for_role(eval_payload, effective_role)
+
+    try:
+        return await asyncio.to_thread(_run_sync)
     except JordanDomainError as jde:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(jde))
     except LiveTelemetryUnavailableError as lte:
@@ -2108,7 +2265,7 @@ def find_nearest_basin(lat: float, lon: float, preferred_region: Optional[str] =
 
 @router.post("/satellite/analyze-location", summary="Instant Location-Based Satellite Drought Analysis & Verdict")
 @router.post("/satellite/analyze", summary="Alias for Location-Based Satellite Analysis")
-def api_satellite_analyze_location(
+async def api_satellite_analyze_location(
     request: SatelliteAnalyzeLocationRequest,
     role: Optional[str] = Query(default=None),
     token_payload: Optional[Dict[str, Any]] = Depends(get_current_user_token),
@@ -2119,11 +2276,26 @@ def api_satellite_analyze_location(
     2. Executes trained ML inference (`drought_forecaster_v2.joblib`) on live telemetry (zero fallback mocks).
     3. Enforces strict role-based response filtering (farmer / agronomist / researcher).
     """
-    try:
+    def _run_sync():
         effective_role = _resolve_role(role, token_payload)
         validate_jordan_coordinates(request.lat, request.lon)
         matched_basin = find_nearest_basin(request.lat, request.lon, request.region)
         steps = max(1, min(6, request.steps_ahead))
+
+        date_window_key = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        cache_key = (
+            "analyze_loc",
+            str(request.farm_id or ""),
+            round(float(request.lat), 4),
+            round(float(request.lon), 4),
+            date_window_key,
+            str(request.region or matched_basin),
+            steps,
+            str(effective_role or ""),
+        )
+        cached_resp = _sat_cache_get(cache_key, ttl_sec=300.0)
+        if cached_resp is not None:
+            return cached_resp
 
         farm_ctx_loc = get_farm_context(request.farm_id) if request.farm_id else None
         irrigation_type = request.irrigation_type or (farm_ctx_loc.get("irrigation_type") if farm_ctx_loc else None)
@@ -2248,6 +2420,8 @@ def api_satellite_analyze_location(
 
         weather_live = satellite_service.fetch_local_weather(request.lat, request.lon)
         role_horizons = get_role_forecast_horizons(effective_role, weather_live)
+        daily_5d = weather_live.get("daily_forecast_5d") or ml_res.get("daily_forecast_5d") or []
+        thermal_5d = weather_live.get("thermal_outlook_5d") or ml_res.get("thermal_outlook_5d") or satellite_service.build_thermal_outlook_5d(daily_5d)
         resp_payload = {
             "status": "success",
             "lat": request.lat,
@@ -2287,6 +2461,8 @@ def api_satellite_analyze_location(
             "micro_weather": ml_res.get("micro_weather"),
             "rain_forecast": ml_res.get("rain_forecast"),
             "safe_spray_window": ml_res.get("safe_spray_window"),
+            "daily_forecast_5d": daily_5d,
+            "thermal_outlook_5d": thermal_5d,
             "forecast_horizons": role_horizons,
             "soil_moisture_pct": ml_res.get("soil_moisture_pct", round(sm * 100.0 if sm <= 1.0 else sm, 1)),
             "root_zone_moisture_pct": ml_res.get("root_zone_moisture_pct", round(sm * 100.0 if sm <= 1.0 else sm, 1)),
@@ -2311,7 +2487,12 @@ def api_satellite_analyze_location(
             "ml_generalization_audit": ml_generalization_audit,
             "ml_audit": ml_audit,
         }
-        return _filter_payload_for_role(resp_payload, effective_role)
+        filtered = _filter_payload_for_role(resp_payload, effective_role)
+        _sat_cache_set(cache_key, filtered)
+        return filtered
+
+    try:
+        return await asyncio.to_thread(_run_sync)
     except JordanDomainError as jde:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(jde))
     except LiveTelemetryUnavailableError as e:
@@ -2482,7 +2663,7 @@ def is_point_in_polygon(lat: float, lon: float, polygon: List[List[float]]) -> b
 
 @router.post("/satellite/pixel-grid", summary="Generate 10m x 10m True Square Drought Classification Grid")
 @router.get("/satellite/pixel-grid", summary="Generate 10m x 10m True Square Drought Classification Grid (GET)")
-def api_satellite_pixel_grid(
+async def api_satellite_pixel_grid(
     request: Optional[PixelGridRequest] = None,
     lat: Optional[float] = None,
     lon: Optional[float] = None,
@@ -2498,7 +2679,8 @@ def api_satellite_pixel_grid(
     (lon_step = lat_step / cos(center_lat)), clips to the polygon boundary,
     grades vigor into Emerald Green / Amber / Crimson Red, and filters output by user role.
     """
-    try:
+    def _run_sync():
+        nonlocal lat, lon, region, farm_id, irrigation_type
         effective_role = _resolve_role(role or (request.role if request is not None else None), token_payload)
         farm_data = None
         req_coords = None
@@ -2561,6 +2743,24 @@ def api_satellite_pixel_grid(
             area_dunums = 10.0
 
         matched_basin = find_nearest_basin(c_lat, c_lon, region)
+        req_step_m = float(request.step_meters if request is not None else 10.0)
+        req_horizon = horizon_key or (request.horizon_key if request is not None else None)
+        date_window_key = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        grid_resp_key = (
+            "pixel_grid",
+            str(farm_id or ""),
+            round(c_lat, 4),
+            round(c_lon, 4),
+            len(ordered_pts),
+            round(req_step_m, 1),
+            str(req_horizon or ""),
+            date_window_key,
+            str(effective_role or ""),
+        )
+        cached_grid = _sat_cache_get(grid_resp_key, ttl_sec=300.0)
+        if cached_grid is not None:
+            return cached_grid
+
         weather = satellite_service.fetch_local_weather(c_lat, c_lon)
         geo = satellite_service.reverse_geocode_location(c_lat, c_lon)
         locality_name = geo.get("locality_name", "")
@@ -2574,12 +2774,10 @@ def api_satellite_pixel_grid(
         grid_pred_class = str(ml_res.get("predicted_drought_class") or "Normal_Condition")
         grid_color_spec = drought_class_to_color_spec(grid_pred_class)
 
-        req_step_m = float(request.step_meters if request is not None else 10.0)
         grid_data = generate_metric_10m_grid(ordered_pts, step_meters=req_step_m, max_cells=2500)
         pending_squares = grid_data["cells"]
         cell_m = float(grid_data["cell_size_meters"])
 
-        req_horizon = horizon_key or (request.horizon_key if request is not None else None)
         mw_bundle = build_micro_weather_and_rain_summary(weather, area_km2=max(0.01, area_m2 / 1_000_000.0))
         role_horizons = get_role_forecast_horizons(effective_role, weather, area_km2=max(0.01, area_m2 / 1_000_000.0))
         valid_h_keys = [h["horizon_key"] for h in role_horizons]
@@ -2594,6 +2792,7 @@ def api_satellite_pixel_grid(
             irrigation_type=irrigation_type,
             horizon_key=active_horizon_key,
             role=effective_role,
+            precomputed_ml_res=ml_res,
         )
 
         pixel_cells = []
@@ -2724,6 +2923,9 @@ def api_satellite_pixel_grid(
             "area_dunums": area_dunums,
             "observed_at_utc": weather["observed_at_utc"],
             "observed_at_local": weather["observed_at_local"],
+            "capture_date": ml_batch.get("capture_date") or (ml_res.get("observed_variables") or {}).get("capture_date"),
+            "cloud_pct": ml_batch.get("cloud_pct") if ml_batch.get("cloud_pct") is not None else (ml_res.get("observed_variables") or {}).get("cloud_pct"),
+            "lookback_days": ml_batch.get("lookback_days"),
             "is_outside_jordan": False,
             "country_name": "Jordan",
             "locality_name": locality_name,
@@ -2767,7 +2969,12 @@ def api_satellite_pixel_grid(
             "pixels": pixel_cells,
             "cells": pixel_cells,
         }
-        return _filter_payload_for_role(resp_payload, effective_role)
+        filtered_grid = _filter_payload_for_role(resp_payload, effective_role)
+        _sat_cache_set(grid_resp_key, filtered_grid)
+        return filtered_grid
+
+    try:
+        return await asyncio.to_thread(_run_sync)
     except JordanDomainError as jde:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(jde))
     except LiveTelemetryUnavailableError as lte:
@@ -2780,7 +2987,7 @@ def api_satellite_pixel_grid(
 
 
 @router.get("/satellite/latest-imagery", summary="Fetch Live Sentinel-2 L2A Tile Layer (RGB / NDVI) via GEE")
-def api_satellite_latest_imagery(
+async def api_satellite_latest_imagery(
     lat: float = Query(..., ge=-90.0, le=90.0, description="Center latitude"),
     lon: float = Query(..., ge=-180.0, le=180.0, description="Center longitude"),
     mode: str = Query(default="rgb", description="Visualization mode: rgb or ndvi"),
@@ -2798,7 +3005,9 @@ def api_satellite_latest_imagery(
         )
 
     try:
-        res = get_latest_s2_tile_layer(lat=lat, lon=lon, days_back=days_back, mode=mode_norm)
+        res = await asyncio.to_thread(
+            get_latest_s2_tile_layer, lat=lat, lon=lon, days_back=days_back, mode=mode_norm
+        )
     except ValueError as ve:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
     except Exception as exc:
@@ -2823,7 +3032,7 @@ def api_satellite_latest_imagery(
 @router.get("/satellite/farm-status", summary="Get Farm Status Telemetry, Overpass & Sun Direction (GET)")
 @router.post("/farms/status", summary="Get Farm Status Telemetry (POST body)")
 @router.post("/satellite/farm-status", summary="Alias for Farm Status")
-def api_get_farm_status(
+async def api_get_farm_status(
     farm_id: Optional[str] = None,
     lat: Optional[float] = None,
     lon: Optional[float] = None,
@@ -2836,7 +3045,7 @@ def api_get_farm_status(
     Returns live telemetry, solar angles, and Sentinel-2 overpass window strictly within Jordan,
     filtered by role (farmer / agronomist / researcher).
     """
-    try:
+    def _run_sync():
         effective_role = _resolve_role(role, user_token)
         raw_fid = farm_id or (request.farm_id if request else None)
         fid = str(raw_fid).strip() if raw_fid is not None else ""
@@ -2893,6 +3102,20 @@ def api_get_farm_status(
         validate_jordan_coordinates(c_lat, c_lon)
         matched_basin = find_nearest_basin(c_lat, c_lon, q_region)
 
+        date_window_key = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        cache_key = (
+            "farm_status",
+            str(fid or ""),
+            round(c_lat, 4),
+            round(c_lon, 4),
+            date_window_key,
+            str(q_region or matched_basin),
+            str(effective_role or ""),
+        )
+        cached_status = _sat_cache_get(cache_key, ttl_sec=300.0)
+        if cached_status is not None:
+            return cached_status
+
         ml_res = satellite_service.predict_location_ml(
             c_lat,
             c_lon,
@@ -2914,6 +3137,8 @@ def api_get_farm_status(
 
         solar = compute_solar_position(c_lat, c_lon)
         overpass = compute_satellite_overpass(c_lat, c_lon)
+        daily_5d = ml_res.get("daily_forecast_5d") or []
+        thermal_5d = ml_res.get("thermal_outlook_5d") or satellite_service.build_thermal_outlook_5d(daily_5d)
 
         resp_payload = {
             "status": "success",
@@ -2962,9 +3187,16 @@ def api_get_farm_status(
             "micro_weather": ml_res.get("micro_weather"),
             "rain_forecast": ml_res.get("rain_forecast"),
             "safe_spray_window": ml_res.get("safe_spray_window"),
+            "daily_forecast_5d": daily_5d,
+            "thermal_outlook_5d": thermal_5d,
             "ml_generalization_audit": ml_res.get("ml_generalization_audit"),
         }
-        return _filter_payload_for_role(resp_payload, effective_role)
+        filtered = _filter_payload_for_role(resp_payload, effective_role)
+        _sat_cache_set(cache_key, filtered)
+        return filtered
+
+    try:
+        return await asyncio.to_thread(_run_sync)
     except JordanDomainError as jde:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(jde))
     except LiveTelemetryUnavailableError as lte:
@@ -3286,7 +3518,13 @@ async def api_disease_diagnose(
     4. Generates Grad-CAM visual heatmap & RAG-grounded treatment, and persists to DISEASE_DIAGNOSIS.
     """
     try:
+        t_ep0 = time.perf_counter()
         content = await file.read()
+        t_read_ms = round((time.perf_counter() - t_ep0) * 1000.0, 2)
+        if not content:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded image file is empty.")
+        if len(content) > 20 * 1024 * 1024:
+            raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Image file exceeds 20 MB limit.")
         species_hint = leaf_species if (leaf_species and leaf_species != "auto") else None
 
         farm_ctx: Dict[str, Any] = {
@@ -3308,6 +3546,7 @@ async def api_disease_diagnose(
             except Exception:
                 pass
 
+        t_diag0 = time.perf_counter()
         diag = await run_in_threadpool(
             leaf_disease_service.diagnose_image,
             content,
@@ -3315,9 +3554,14 @@ async def api_disease_diagnose(
             leaf_species_hint=species_hint,
             farm_context=farm_ctx,
         )
+        t_diag_ms = round((time.perf_counter() - t_diag0) * 1000.0, 2)
 
         # Graceful Non-Leaf / Inconclusive Rejection (never force into a disease class or persist)
         if diag.get("status") in ("rejected_non_leaf", "inconclusive"):
+            logger.info(
+                "[DIAGNOSE_API_TIMING] status=%s | read=%.2fms | diagnose_image=%.2fms | total=%.2fms",
+                diag.get("status"), t_read_ms, t_diag_ms, round((time.perf_counter() - t_ep0) * 1000.0, 2),
+            )
             return {
                 "status": diag["status"],
                 "rejected": True,
@@ -3333,7 +3577,9 @@ async def api_disease_diagnose(
                 "ml_audit": diag.get("ml_audit"),
             }
 
+        t_rag0 = time.perf_counter()
         bundle = await run_in_threadpool(_build_disease_rag_and_recommendations, diag)
+        t_rag_ms = round((time.perf_counter() - t_rag0) * 1000.0, 2)
         treatment_steps = list(bundle["treatment_steps"])
         farm_ctx_eval = diag.get("farm_context_analysis") or {}
 
@@ -3346,6 +3592,7 @@ async def api_disease_diagnose(
             treatment_steps.insert(0, water_step)
 
         # Log into DISEASE_DIAGNOSIS table if farm_id provided
+        t_ser0 = time.perf_counter()
         logged_id = None
         if save_record and farm_id:
             try:
@@ -3383,7 +3630,7 @@ async def api_disease_diagnose(
             "consumed_by": ["Agronomist Field Report", "Qwen RAG Treatment Advisor", "Farm Reports Tab"],
         }
 
-        return {
+        resp_obj = {
             "status": "success",
             "rejected": False,
             "leaf_species_key": diag.get("leaf_species_key"),
@@ -3422,6 +3669,21 @@ async def api_disease_diagnose(
             "logged_diagnosis_id": logged_id,
             "ml_audit": ml_audit,
         }
+        t_ser_ms = round((time.perf_counter() - t_ser0) * 1000.0, 2)
+        t_total_ms = round((time.perf_counter() - t_ep0) * 1000.0, 2)
+        if isinstance(ml_audit.get("phase_timings_ms"), dict):
+            ml_audit["phase_timings_ms"]["endpoint_file_read_ms"] = t_read_ms
+            ml_audit["phase_timings_ms"]["rag_lookup_ms"] = t_rag_ms
+            ml_audit["phase_timings_ms"]["db_and_response_build_ms"] = t_ser_ms
+            ml_audit["phase_timings_ms"]["endpoint_total_ms"] = t_total_ms
+        logger.info(
+            "[DIAGNOSE_API_TIMING] bytes=%d | file_read=%.2fms | diagnose_image=%.2fms | "
+            "rag=%.2fms | db_serialize=%.2fms | total=%.2fms",
+            len(content), t_read_ms, t_diag_ms, t_rag_ms, t_ser_ms, t_total_ms,
+        )
+        return resp_obj
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Disease diagnosis error: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Leaf diagnosis failed.")

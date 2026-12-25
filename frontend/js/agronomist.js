@@ -46,14 +46,15 @@ UI.boot('agronomist',NAV,'agro_title',s=>{
       const lat = data.centroid ? data.centroid[0] : (selectedFarm ? selectedFarm.center_lat : 32.19);
       const lon = data.centroid ? data.centroid[1] : (selectedFarm ? selectedFarm.center_lon : 35.60);
       toast(' ' + t('analyzing_satellite', 'جارٍ تشغيل الاستشعار الفضائي للمزرعة وتحليل الجفاف...'));
-      const res = await API.post(API.EP.satellite_analyze + '?role=agronomist', {
+      const scanKey = `analyze:${selectedFarm ? selectedFarm.farm_id : 'point'}:${Number(lat).toFixed(4)},${Number(lon).toFixed(4)}:agronomist`;
+      const res = await API.runSatelliteScan(scanKey, () => API.post(API.EP.satellite_analyze + '?role=agronomist', {
         lat: Number(lat),
         lon: Number(lon),
         farm_id: selectedFarm ? selectedFarm.farm_id : null,
         region: selectedFarm ? selectedFarm.region : s.assigned_region,
         boundary_geojson: data.geojson || null,
         boundary_coords: coords
-      });
+      }, { timeout: 90000 }), { userInitiated: true });
       if (window.appMap && typeof window.appMap.fetchAndRenderPixelGrid === 'function') {
         window.appMap.fetchAndRenderPixelGrid(selectedFarm ? selectedFarm.farm_id : null, data.geojson || null, { lat: Number(lat), lon: Number(lon) });
       }

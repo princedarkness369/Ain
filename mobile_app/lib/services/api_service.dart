@@ -21,7 +21,7 @@ class ApiConflictException implements Exception {
 
 class ApiService {
   static const String envBaseUrl =
-      String.fromEnvironment('API_BASE_URL', defaultValue: 'http://127.0.0.1:8000');
+      String.fromEnvironment('API_BASE_URL', defaultValue: 'https://jordans-eye.fly.dev');
 
   String baseUrl;
   String? authToken;
@@ -246,7 +246,7 @@ class ApiService {
     final q = <String, String>{};
     if (role != null && role.isNotEmpty) q['role'] = role;
     final resp = await http.get(_uri('/api/farms/$farmId/telemetry', q), headers: _headers())
-        .timeout(const Duration(seconds: 30));
+        .timeout(const Duration(seconds: 60));
     final body = _decodeJsonMap(resp);
     if (resp.statusCode >= 400) {
       throw Exception(body['detail'] ?? 'Telemetry unavailable');
@@ -282,7 +282,7 @@ class ApiService {
     };
     final resp = await http
         .post(_uri('/api/satellite/pixel-grid', q), headers: _headers(), body: jsonEncode(payload))
-        .timeout(const Duration(seconds: 30));
+        .timeout(const Duration(seconds: 60));
     final body = _decodeJsonMap(resp);
     if (resp.statusCode == 400 || resp.statusCode == 409) {
       throw ApiConflictException((body['detail'] ?? 'Invalid coordinates').toString(), resp.statusCode);
@@ -340,7 +340,7 @@ class ApiService {
         if (farmId != null && farmId.isNotEmpty) 'farm_id': farmId,
         if (region != null && region.isNotEmpty) 'region': region,
       }),
-    ).timeout(const Duration(seconds: 35));
+    ).timeout(const Duration(seconds: 90));
     final body = _decodeJsonMap(resp);
     if (resp.statusCode == 400 || resp.statusCode == 409) {
       throw ApiConflictException((body['detail'] ?? 'Location rejected').toString(), resp.statusCode);

@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 import logging
+import os
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -46,6 +47,14 @@ class BgeM3EmbeddingEngine:
         self._init_model()
 
     def _init_model(self) -> None:
+        enable_neural = os.getenv("JE_ENABLE_NEURAL_EMBEDDINGS", "0").strip().lower() in ("1", "true", "yes")
+        if not enable_neural:
+            logger.info(
+                f"Neural embedding model ({self.model_name}) disabled via JE_ENABLE_NEURAL_EMBEDDINGS=0 "
+                "(preventing ~2.3 GB RAM OOM on 2 GB containers); using deterministic 1024d hash embedding."
+            )
+            self._st_model = None
+            return
         try:
             st_mod = importlib.import_module("sentence_transformers")
             SentenceTransformer = getattr(st_mod, "SentenceTransformer")

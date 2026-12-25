@@ -54,10 +54,11 @@ UI.boot('admin',NAV,'admin_title',s=>{
       const lat = data.centroid ? data.centroid[0] : 32.19;
       const lon = data.centroid ? data.centroid[1] : 35.60;
       toast(' ' + t('analyzing_satellite', 'جارٍ تشغيل الاستشعار الفضائي للموقع المحدد...'));
-      const res = await API.post(API.EP.satellite_analyze, {
+      const scanKey = `analyze:admin:${Number(lat).toFixed(4)},${Number(lon).toFixed(4)}`;
+      const res = await API.runSatelliteScan(scanKey, () => API.post(API.EP.satellite_analyze, {
         lat: Number(lat),
         lon: Number(lon)
-      });
+      }, { timeout: 90000 }), { userInitiated: true });
       if (UI.renderDroughtVerdict) {
         UI.renderDroughtVerdict(res);
       }

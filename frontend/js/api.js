@@ -77,13 +77,14 @@ async function request(method,path,o={}){
     body=JSON.stringify(o.body);
   }
 
-  const isDiagnose=String(path||'').includes('diagnose');
-  const timeoutMs=o.timeout||(isDiagnose?120000:8000);
+  const pStr=String(path||'');
+  const isDiagnose=pStr.includes('diagnose');
+  const isSatellite=/\/(satellite\/|farms\/[^/]+\/(evaluate|telemetry|status))/.test(pStr);
+  const timeoutMs=Math.max(o.timeout||0, isDiagnose?120000:(isSatellite?90000:30000))||30000;
   const ac=new AbortController();
+  const reasonMsg=`Request timed out after ${Math.round(timeoutMs/1000)}s (${path})`;
   const to=setTimeout(()=>{
-    const reasonMsg=`Request timed out after ${Math.round(timeoutMs/1000)}s (${path})`;
-    try{ac.abort(new DOMException(reasonMsg,'TimeoutError'));}
-    catch(_){ac.abort(reasonMsg);}
+    ac.abort(reasonMsg);
   },timeoutMs);
   try{
     const r=await fetch(u,{
@@ -101,7 +102,7 @@ async function request(method,path,o={}){
       try{data=await r.json()}catch{}
     }
     if(!r.ok){
-      if(r.status===401&&!String(path||'').startsWith('/api/auth/login')&&!String(path||'').startsWith('/api/auth/register')){
+      if(r.status===401&&!pStr.startsWith('/api/auth/login')&&!pStr.startsWith('/api/auth/register')){
         ['je_session','je_active_farm_id','jordans_eye_auth','token','access_token','auth_token','user','je_user'].forEach(k=>{
           try{localStorage.removeItem(k);}catch(_){}
           try{sessionStorage.removeItem(k);}catch(_){}
@@ -116,6 +117,20 @@ async function request(method,path,o={}){
       throw new ApiError(r.status,errDetail.slice(0,400),data);
     }
     return data;
+  }catch(err){
+    if(ac.signal.aborted){
+      const abortErr=new Error(typeof ac.signal.reason==='string'&&ac.signal.reason?ac.signal.reason:reasonMsg);
+      abortErr.name='TimeoutError';
+      abortErr.detail=abortErr.message;
+      throw abortErr;
+    }
+    if(err&&typeof err==='string'){
+      const strErr=new Error(err);
+      strErr.name='TimeoutError';
+      strErr.detail=err;
+      throw strErr;
+    }
+    throw err;
   }finally{
     clearTimeout(to);
   }
@@ -123,12 +138,41 @@ async function request(method,path,o={}){
 
 const list=d=>Array.isArray(d)?d:(d&&['items','data','results'].map(k=>d[k]).find(Array.isArray))||[];
 
+const _inFlightScans=new Map();
+let _userScanActive=false;
+
+function runSatelliteScan(key, runner, opts={}){
+  const k=String(key||'default');
+  const isUser=Boolean(opts.userInitiated);
+  if(!isUser && _userScanActive){
+    const activeEntry=[..._inFlightScans.values()].find(v=>v&&v.userInitiated);
+    if(activeEntry)return activeEntry.promise;
+  }
+  const existing=_inFlightScans.get(k);
+  if(existing){
+    return existing.promise;
+  }
+  if(isUser)_userScanActive=true;
+  const p=(async()=>{
+    try{
+      return await runner();
+    }finally{
+      _inFlightScans.delete(k);
+      if(isUser)_userScanActive=false;
+    }
+  })();
+  _inFlightScans.set(k,{promise:p,userInitiated:isUser});
+  return p;
+}
+
 window.API={
   CONFIG,
   EP,
   enc,
   ApiError,
   list,
+  runSatelliteScan,
+  isUserScanActive:()=>_userScanActive,
   get:(p,q,o)=>request('GET',p,{...o,query:q}),
   post:(p,b,o)=>request('POST',p,{...o,body:b}),
   put:(p,b,o)=>request('PUT',p,{...o,body:b}),

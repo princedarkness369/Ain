@@ -56,9 +56,12 @@ export default function DiseaseDetectionPanel() {
   const captureFromCamera = () => {
     if (!videoRef.current) return;
     const video = videoRef.current;
+    const rawW = video.videoWidth || 640;
+    const rawH = video.videoHeight || 480;
+    const scale = Math.max(rawW, rawH) > 1024 ? 1024 / Math.max(rawW, rawH) : 1;
     const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth || 640;
-    canvas.height = video.videoHeight || 480;
+    canvas.width = Math.max(1, Math.round(rawW * scale));
+    canvas.height = Math.max(1, Math.round(rawH * scale));
     const ctx = canvas.getContext('2d');
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
     canvas.toBlob(
@@ -72,7 +75,7 @@ export default function DiseaseDetectionPanel() {
         stopCamera();
       },
       'image/jpeg',
-      0.92
+      0.85
     );
   };
 
@@ -91,8 +94,36 @@ export default function DiseaseDetectionPanel() {
     setLoading(true);
     setError(null);
     try {
+      let uploadFile = selectedFile;
+      if (!(selectedFile.type === 'image/jpeg' && selectedFile.size <= 160 * 1024)) {
+        try {
+          const objUrl = URL.createObjectURL(selectedFile);
+          const img = await new Promise((resolve, reject) => {
+            const el = new Image();
+            el.onload = () => resolve(el);
+            el.onerror = reject;
+            el.src = objUrl;
+          });
+          URL.revokeObjectURL(objUrl);
+          const w = img.naturalWidth || img.width || 0;
+          const h = img.naturalHeight || img.height || 0;
+          if (w && h) {
+            const scale = Math.max(w, h) > 1024 ? 1024 / Math.max(w, h) : 1;
+            const c = document.createElement('canvas');
+            c.width = Math.max(1, Math.round(w * scale));
+            c.height = Math.max(1, Math.round(h * scale));
+            c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+            const blob = await new Promise((resolve) => c.toBlob(resolve, 'image/jpeg', 0.85));
+            if (blob && blob.size > 0 && (scale < 1 || blob.size < selectedFile.size)) {
+              uploadFile = new File([blob], 'leaf_upload.jpg', { type: 'image/jpeg' });
+            }
+          }
+        } catch {
+          uploadFile = selectedFile;
+        }
+      }
       const res = await JordanEyeApi.diagnoseDisease({
-        file: selectedFile,
+        file: uploadFile,
         cropType: cropType.trim() || undefined,
       });
       setResult(res);
